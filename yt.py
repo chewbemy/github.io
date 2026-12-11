@@ -77,6 +77,7 @@ ACTIVE = ('created', 'ready', 'testStarting', 'testing', 'liveStarting', 'live')
 
 def run(name, mode):
     if not os.path.exists('%s/%s.token' % (D, name)): log('%s: nessun collegamento (token mancante)' % name); return
+    if mode == 'start': time.sleep(30)  # let YouTube see the stream stop, so auto-start fires on the new one
     tok = token(name); k = key(name)
     ss = api('GET', 'liveStreams?part=id,cdn,status&mine=true&maxResults=50', tok=tok)
     s = [x for x in ss.get('items', []) if x['cdn'].get('ingestionInfo', {}).get('streamName') == k]
