@@ -63,6 +63,13 @@ def api(method, path, body=None, tok=None):
     except urllib.error.HTTPError as e:
         return {'error': json.loads(e.read() or b'{}').get('error', {}).get('message', str(e.code))}
 
+def golive(name, bid, tok):
+    tr = lambda st: api('POST', 'liveBroadcasts/transition?broadcastStatus=%s&id=%s&part=status' % (st, bid), tok=tok)
+    r = tr('live')
+    if 'error' in r:
+        tr('testing'); time.sleep(20); r = tr('live')
+    log('%s: messa in onda %s: %s' % (name, bid, r.get('error', 'ok')))
+
 ACTIVE = ('created', 'ready', 'testStarting', 'testing', 'liveStarting', 'live')
 
 def run(name, mode):
@@ -83,11 +90,13 @@ def run(name, mode):
         bound = [b for b in bound if b['status']['lifeCycleStatus'] in ('created', 'ready')]
     if bound:
         b = bound[0]
+        if mode == 'check' and b['status']['lifeCycleStatus'] == 'ready' and sstat == 'active':
+            golive(name, b['id'], tok); return
         log('%s: ok, live %s (%s) "%s" - stream %s' % (name, b['id'], b['status']['lifeCycleStatus'], b['snippet']['title'][:50], sstat)); return
     tpl = sorted(bb, key=lambda b: b['snippet'].get('actualStartTime') or b['snippet'].get('scheduledStartTime') or '', reverse=True)
     sn = tpl[0]['snippet'] if tpl else {'title': name, 'description': ''}
     pv = tpl[0]['status'].get('privacyStatus', 'public') if tpl else 'public'
-    now = (datetime.datetime.utcnow() + datetime.timedelta(seconds=30)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    now = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=30)).strftime('%Y-%m-%dT%H:%M:%SZ')
     nb = api('POST', 'liveBroadcasts?part=snippet,status,contentDetails', {
         'snippet': {'title': sn['title'][:100], 'description': sn.get('description', '')[:5000], 'scheduledStartTime': now},
         'status': {'privacyStatus': pv, 'selfDeclaredMadeForKids': False},
@@ -97,9 +106,7 @@ def run(name, mode):
     api('POST', 'liveBroadcasts/bind?id=%s&part=id,contentDetails&streamId=%s' % (nb['id'], sid), tok=tok)
     log('%s: nuova live %s "%s"' % (name, nb['id'], sn['title'][:60]))
     if mode == 'check' and sstat == 'active':
-        time.sleep(15)
-        r = api('POST', 'liveBroadcasts/transition?broadcastStatus=live&id=%s&part=status' % nb['id'], tok=tok)
-        log('%s: avvio manuale %s' % (name, r.get('error', 'ok')))
+        time.sleep(15); golive(name, nb['id'], tok)
 
 def test():
     c = client()
