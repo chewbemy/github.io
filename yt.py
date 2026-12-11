@@ -44,7 +44,7 @@ def auth(name):
             title = (ch.get('items') or [{}])[0].get('snippet', {}).get('title', '?')
             print('OK: %s collegato al canale "%s"' % (name, title)); return
         if t.get('error') not in ('authorization_pending', 'slow_down'):
-            print('Errore:', t.get('error')); return
+            print('Errore:', t.get('error'), t.get('error_description', '')); return
     print('Codice scaduto, rilancia.')
 
 def token(name):
@@ -101,8 +101,17 @@ def run(name, mode):
         r = api('POST', 'liveBroadcasts/transition?broadcastStatus=live&id=%s&part=status' % nb['id'], tok=tok)
         log('%s: avvio manuale %s' % (name, r.get('error', 'ok')))
 
+def test():
+    c = client()
+    t = post('https://oauth2.googleapis.com/token', {'client_id': c['id'], 'client_secret': c['secret'],
+             'refresh_token': 'x', 'grant_type': 'refresh_token'})
+    ok = t.get('error') == 'invalid_grant'
+    print('Secret giusto' if ok else 'Secret SBAGLIATO (%s)' % t.get('error'))
+    sys.exit(0 if ok else 1)
+
 if __name__ == '__main__':
     cmd, names = sys.argv[1], sys.argv[2:]
+    if cmd == 'test': test()
     if not names: names = sorted(f[:-6] for f in os.listdir(D) if f.endswith('.token'))
     if not names: print('Nessun canale collegato in', D)
     for n in names:

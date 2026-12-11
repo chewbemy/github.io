@@ -3,11 +3,12 @@
 set -u
 mkdir -p /opt/live/yt && chmod 700 /opt/live/yt
 curl -sL https://raw.githubusercontent.com/chewbemy/github.io/main/yt.py -o /opt/live/yt/yt.py
-if [ ! -s /opt/live/yt/client.json ]; then
+until [ -s /opt/live/yt/client.json ] && python3 /opt/live/yt/yt.py test; do
   read -r -p "Incolla il Client secret (GOCSPX-...): " S
+  S=$(printf '%s' "$S" | tr -d ' \r\n')
   printf '{"id":"1055875986790-aveauakvqkp5seutlhh44hniil66plp2.apps.googleusercontent.com","secret":"%s"}' "$S" > /opt/live/yt/client.json
   chmod 600 /opt/live/yt/client.json
-fi
+done
 # every (re)start of a live first prepares a fresh YouTube broadcast; failure never blocks the stream
 mkdir -p /etc/systemd/system/live@.service.d
 cat > /etc/systemd/system/live@.service.d/yt.conf <<'X'
