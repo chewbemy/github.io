@@ -6,6 +6,8 @@ while true; do
   S=$(printf '%s' "$S" | tr -d ' \r\n')
   printf '{"id":"1055875986790-aveauakvqkp5seutlhh44hniil66plp2.apps.googleusercontent.com","secret":"%s"}' "$S" > /opt/live/yt/client.json
   chmod 600 /opt/live/yt/client.json
+  B=$(printf '%s' "$S" | tr -d 'A-Za-z0-9_-')
+  echo "Letto: ${S:0:7}... lunghezza ${#S} (deve essere 35), caratteri strani: [${B}]"
   python3 /opt/live/yt/yt.py test && break
   echo "Riprova (attenzione a l/I, O/0, -/_)."
 done
