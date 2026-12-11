@@ -66,7 +66,7 @@ def api(method, path, body=None, tok=None):
 ACTIVE = ('created', 'ready', 'testStarting', 'testing', 'liveStarting', 'live')
 
 def run(name, mode):
-    if not os.path.exists('%s/%s.token' % (D, name)): return
+    if not os.path.exists('%s/%s.token' % (D, name)): log('%s: nessun collegamento (token mancante)' % name); return
     tok = token(name); k = key(name)
     ss = api('GET', 'liveStreams?part=id,cdn,status&mine=true&maxResults=50', tok=tok)
     s = [x for x in ss.get('items', []) if x['cdn'].get('ingestionInfo', {}).get('streamName') == k]
@@ -81,7 +81,9 @@ def run(name, mode):
                 api('POST', 'liveBroadcasts/transition?broadcastStatus=complete&id=%s&part=status' % b['id'], tok=tok)
                 log('%s: chiusa la live precedente %s' % (name, b['id']))
         bound = [b for b in bound if b['status']['lifeCycleStatus'] in ('created', 'ready')]
-    if bound: return
+    if bound:
+        b = bound[0]
+        log('%s: ok, live %s (%s) "%s" - stream %s' % (name, b['id'], b['status']['lifeCycleStatus'], b['snippet']['title'][:50], sstat)); return
     tpl = sorted(bb, key=lambda b: b['snippet'].get('actualStartTime') or b['snippet'].get('scheduledStartTime') or '', reverse=True)
     sn = tpl[0]['snippet'] if tpl else {'title': name, 'description': ''}
     pv = tpl[0]['status'].get('privacyStatus', 'public') if tpl else 'public'
@@ -102,6 +104,7 @@ def run(name, mode):
 if __name__ == '__main__':
     cmd, names = sys.argv[1], sys.argv[2:]
     if not names: names = sorted(f[:-6] for f in os.listdir(D) if f.endswith('.token'))
+    if not names: print('Nessun canale collegato in', D)
     for n in names:
         try:
             auth(n) if cmd == 'auth' else run(n, cmd)
