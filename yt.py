@@ -59,7 +59,7 @@ def api(method, path, body=None, tok=None):
     r = urllib.request.Request(API + path, method=method, data=json.dumps(body).encode() if body is not None else (b'' if method == 'POST' else None),
                                headers={'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'})
     try:
-        return json.load(urllib.request.urlopen(r, timeout=30))
+        return json.loads(urllib.request.urlopen(r, timeout=30).read() or b'{}')
     except urllib.error.HTTPError as e:
         return {'error': json.loads(e.read() or b'{}').get('error', {}).get('message', str(e.code))}
 
@@ -69,6 +69,9 @@ def golive(name, bid, tok):
     if 'error' in r:
         tr('testing'); time.sleep(20); r = tr('live')
     log('%s: messa in onda %s: %s' % (name, bid, r.get('error', 'ok')))
+    if 'error' in r and not os.path.exists('/run/live-rotating'):
+        log('%s: riavvio lo stream per far partire la live' % name)
+        import subprocess; subprocess.Popen(['systemctl', 'restart', 'live@' + name])
 
 ACTIVE = ('created', 'ready', 'testStarting', 'testing', 'liveStarting', 'live')
 
@@ -87,7 +90,10 @@ def run(name, mode):
             if b['status']['lifeCycleStatus'] in ('live', 'liveStarting', 'testing', 'testStarting'):
                 api('POST', 'liveBroadcasts/transition?broadcastStatus=complete&id=%s&part=status' % b['id'], tok=tok)
                 log('%s: chiusa la live precedente %s' % (name, b['id']))
-        bound = [b for b in bound if b['status']['lifeCycleStatus'] in ('created', 'ready')]
+            elif not b['contentDetails'].get('enableAutoStart'):
+                api('DELETE', 'liveBroadcasts?id=%s' % b['id'], tok=tok)
+                log('%s: eliminata live senza avvio automatico %s' % (name, b['id']))
+        bound = [b for b in bound if b['status']['lifeCycleStatus'] in ('created', 'ready') and b['contentDetails'].get('enableAutoStart')]
     if bound:
         b = bound[0]
         if mode == 'check' and b['status']['lifeCycleStatus'] == 'ready' and sstat == 'active':
