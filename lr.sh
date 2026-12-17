@@ -1,6 +1,7 @@
 #!/bin/bash
 # Rondanini Publishing (Luigi) 24/7 YouTube live, on the same system as the other lives.
 # Usage:  bash lr.sh STREAMKEY      (the key may be typed with or without the dashes)
+# Fixed live: excluded from the 11h45 rotation and with no maximum run time.
 # Safe to run more than once.
 set -u
 N=rondanini
@@ -31,6 +32,15 @@ ffmpeg -nostdin -y -v error -i /opt/live/$N/src.mp4 -f lavfi -i anullsrc=channel
 rm -f /opt/live/$N/src.mp4
 
 if systemctl cat live@x >/dev/null 2>&1; then
+  # fixed live: never stopped by the 11h45 rotation, no maximum run time
+  touch /opt/live/$N.fixed
+  if [ -f /opt/live/rotate.sh ] && ! grep -q '\.fixed' /opt/live/rotate.sh; then
+    sed -i "s#^U=\$(ls /etc/systemd/system/multi-user.target.wants/ | grep '^live@')\$#U=\$(ls /etc/systemd/system/multi-user.target.wants/ | grep '^live@' | while read u; do n=\${u\#live@}; n=\${n%.service}; [ -e /opt/live/\$n.fixed ] || echo \$u; done)#" /opt/live/rotate.sh
+  fi
+  grep -q '\.fixed' /opt/live/rotate.sh 2>/dev/null && echo "rotazione: $N esclusa (live fissa)" || echo "ATTENZIONE: rotazione non modificata"
+  mkdir -p /etc/systemd/system/live@$N.service.d
+  printf '[Service]\nRuntimeMaxSec=infinity\n' > /etc/systemd/system/live@$N.service.d/fixed.conf
+  systemctl daemon-reload
   printf 'DIR=%s\nURL=rtmp://a.rtmp.youtube.com/live2/%s\n' "$N" "$K" > /opt/live/$N.env; chmod 600 /opt/live/$N.env
   systemctl enable live@$N >/dev/null 2>&1
   systemctl reset-failed live@$N 2>/dev/null; systemctl restart live@$N

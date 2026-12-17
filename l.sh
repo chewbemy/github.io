@@ -14,7 +14,7 @@ done
 # rotation: stop all streams for 3 minutes (YouTube ends and saves the live), then start again
 cat > /opt/live/rotate.sh <<'EOF'
 #!/bin/bash
-U=$(ls /etc/systemd/system/multi-user.target.wants/ | grep '^live@')
+U=$(ls /etc/systemd/system/multi-user.target.wants/ | grep '^live@' | while read u; do n=${u#live@}; n=${n%.service}; [ -e /opt/live/$n.fixed ] || echo $u; done)
 touch /run/live-rotating
 systemctl stop $U
 sleep 180
