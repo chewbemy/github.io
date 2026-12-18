@@ -441,7 +441,7 @@ const APPS = {
   },
   nails: {
     name: "chiara-nails", title: "Chiara's Nail Atelier", uri: "ui://widget/chiara-nails-v1.html", widget: WIDGET_NAILS,
-    instructions: "Chiara's Nail Atelier shows how a nail polish colour, finish and shape would look on a hand, with live controls. On purple polishes it can add ChiaraBoutiqueArte's animated plum-and-gold designs (zodiac, tarot, celestial), which link to her printable nail decals.",
+    instructions: "Chiara's Nail Atelier shows how a nail polish colour, finish and shape would look on a hand, with live controls. On purple polishes it can also show optional animated plum-and-gold nail art (zodiac, tarot, celestial).",
     tools: [
       { name: "try_nails", title: "Try a nail look", description: "Use this when someone wants to see or try a nail polish colour, finish (glossy, matte, chrome, glitter), nail shape or length on a hand, or wants zodiac, tarot or celestial nail art. Shows an interactive preview they can change.",
         inputSchema: { type: "object", properties: {
