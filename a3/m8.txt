@@ -1,0 +1,270 @@
+// 8workouts app for ChatGPT: a stateless MCP server (Streamable HTTP, JSON responses)
+// Tools: micro_moves (gentle bed/sofa moves) and quick_workout (home/gym, up to 10 minutes).
+const SITE = "https://8workouts.com";
+const UTM = "?utm_source=chatgpt&utm_medium=app";
+const WIDGET_URI = "ui://widget/8workouts-v1.html";
+const LOGO = "https://8workouts.com/logo/logo.png";
+
+const MICRO = [
+  ["Ankle circles", "Lift one foot a little and draw slow circles: 10 each way, then switch foot.", "any", 30],
+  ["Soft flutter kicks", "On your back, legs a few cm up. Tiny, slow kicks; lower back stays down.", "bed", 20],
+  ["Pillow squeeze", "Pillow between the knees. Squeeze gently 5 seconds, relax. 8 times.", "any", 40],
+  ["Glute squeeze", "Squeeze your glutes 3 seconds, relax. 10 times.", "any", 30],
+  ["Heel slides", "On your back, slide one heel towards you and back. 10 per leg.", "bed", 40],
+  ["Clamshells", "On your side, knees bent, feet together. Open the top knee. 10 per side.", "bed", 40],
+  ["Foot pumps", "Toes away, then towards you. 20 slow pumps.", "any", 25],
+  ["Shoulder rolls", "10 big slow circles back, 10 forward.", "sofa", 25],
+  ["Neck side stretch", "Ear towards shoulder, breathe 10 seconds, other side.", "sofa", 30],
+  ["Seated knee lifts", "Sit tall, lift one knee a few cm, hold 2 seconds. 8 per leg.", "sofa", 30],
+  ["Straight leg raise", "On your back, one knee bent. Raise the straight leg to knee height. 6 per leg.", "bed", 40],
+  ["Belly breathing", "Hand on belly. In for 4, out for 6. Five breaths.", "any", 30],
+  ["Pelvic tilts", "On your back, knees bent. Press the lower back down gently, release. 10 times.", "bed", 30],
+  ["Side leg lifts", "On your side, lift the top leg a little and lower slowly. 8 per side.", "bed", 40],
+  ["Chin tucks", "Slide the chin straight back, hold 2 seconds. 8 times.", "sofa", 20],
+  ["Gentle seated twist", "Sit tall, turn your chest slowly to one side, breathe. 5 per side.", "sofa", 30]
+];
+
+// [name, how, focus, reps by level easy/medium/hard] (reps can be "30s")
+const HOME = [
+  ["Push-ups", "Hands under shoulders, body in a line. Knees down is fine.", "upper", ["2 on knees", "5", "10"]],
+  ["Bodyweight squats", "Feet shoulder-width, sit back, chest up.", "lower", ["8", "15", "25"]],
+  ["Reverse lunges", "Step back, both knees to about 90 degrees.", "lower", ["4 per leg", "8 per leg", "12 per leg"]],
+  ["Glute bridges", "On your back, push through the heels, squeeze at the top.", "lower", ["8", "15", "20"]],
+  ["Plank", "Forearms down, body straight, breathe.", "core", ["15s", "30s", "45s"]],
+  ["Mountain climbers", "High plank, drive the knees in at a steady pace.", "core", ["10", "20", "30"]],
+  ["Jumping jacks", "Or step-jacks for a quiet version.", "full", ["15", "30", "45"]],
+  ["Superman hold", "Face down, lift arms and legs a little, hold.", "core", ["10s", "20s", "30s"]],
+  ["Dead bug", "On your back, slowly extend opposite arm and leg.", "core", ["6", "10", "16"]],
+  ["Wall sit", "Back on the wall, thighs as close to parallel as is comfortable.", "lower", ["15s", "30s", "45s"]],
+  ["Chair dips", "Hands on a sturdy chair, bend the elbows back.", "upper", ["4", "8", "12"]],
+  ["High knees", "March or run on the spot, knees up.", "full", ["20s", "30s", "40s"]],
+  ["Shadowboxing", "Light jabs and crosses, guard up, stay on the balls of your feet.", "full", ["30s", "45s", "60s"]],
+  ["Side plank", "On your forearm, hips up. Half each side.", "core", ["10s/side", "20s/side", "30s/side"]],
+  ["Pike shoulder taps", "Hips high, tap opposite shoulder.", "upper", ["6", "12", "20"]]
+];
+const GYM = [
+  ["Goblet squat", "Hold a dumbbell at the chest, sit between the heels.", "lower", ["8 light", "10", "12 heavy"]],
+  ["Dumbbell bench press", "Feet planted, lower with control.", "upper", ["8 light", "10", "12"]],
+  ["One-arm dumbbell row", "Hand on the bench, pull the elbow to the hip.", "upper", ["8 per side", "10 per side", "12 per side"]],
+  ["Lat pulldown", "Pull the bar to the upper chest, no swinging.", "upper", ["10 light", "12", "12 heavy"]],
+  ["Leg press", "Full control, knees in line with the toes.", "lower", ["10 light", "12", "15"]],
+  ["Seated cable row", "Chest up, pull to the belly button.", "upper", ["10", "12", "15"]],
+  ["Dumbbell shoulder press", "Seated or standing, ribs down.", "upper", ["8 light", "10", "12"]],
+  ["Romanian deadlift (dumbbells)", "Hips back, soft knees, flat back.", "lower", ["8 light", "10", "12"]],
+  ["Cable crunch", "Kneel, crunch the ribs towards the hips.", "core", ["10", "15", "20"]],
+  ["Plank", "Forearms down, body straight.", "core", ["20s", "40s", "60s"]],
+  ["Bike sprint", "Easy pace, then 15-20 s fast.", "full", ["30s easy", "45s", "60s hard"]],
+  ["Rowing machine", "Legs, then body, then arms.", "full", ["30s", "45s", "60s"]],
+  ["Kettlebell swing", "Hinge at the hips, snap them forward, arms just guide.", "full", ["8 light", "12", "15"]]
+];
+
+function pick(arr, n, seed) {
+  const a = arr.slice();
+  let s = seed || Date.now() % 9973;
+  for (let i = a.length - 1; i > 0; i--) { s = (s * 9301 + 49297) % 233280; const j = Math.floor((s / 233280) * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a.slice(0, n);
+}
+
+function microMoves(args) {
+  const where = ["bed", "sofa", "any"].includes(args.where) ? args.where : "any";
+  const count = Math.min(5, Math.max(1, Number(args.count) || 3));
+  const pool = MICRO.filter(m => where === "any" || m[2] === "any" || m[2] === where);
+  const moves = pick(pool, count).map(m => ({ name: m[0], how: m[1], seconds: m[3] }));
+  const total = moves.reduce((s, m) => s + m.seconds, 0);
+  return {
+    kind: "micro", title: `${count} micro move${count > 1 ? "s" : ""} ${where === "bed" ? "in bed" : where === "sofa" ? "on the sofa" : "for bed or sofa"}`,
+    subtitle: `About ${Math.max(1, Math.round(total / 60))} min, gentle, no equipment`,
+    items: moves.map(m => ({ name: m.name, detail: m.how, amount: `${m.seconds}s` })),
+    link: SITE + "/" + UTM
+  };
+}
+
+function quickWorkout(args) {
+  const minutes = Math.min(10, Math.max(1, Math.round(Number(args.minutes) || 5)));
+  const place = args.place === "gym" ? "gym" : "home";
+  const level = ["easy", "medium", "hard"].includes(args.level) ? args.level : "easy";
+  const focus = ["full", "upper", "lower", "core"].includes(args.focus) ? args.focus : "full";
+  const li = { easy: 0, medium: 1, hard: 2 }[level];
+  const bank = place === "gym" ? GYM : HOME;
+  let pool = focus === "full" ? bank : bank.filter(e => e[2] === focus || e[2] === "full");
+  if (pool.length < 3) pool = bank;
+  const items = [];
+  let blocks = minutes;
+  if (minutes >= 6) { items.push({ name: "Warm-up", detail: place === "gym" ? "Easy bike or row, arm circles, a few bodyweight squats." : "March on the spot, arm circles, hip circles.", amount: "1 min" }); blocks -= 1; }
+  const n = Math.min(pool.length, Math.max(1, Math.min(blocks, 5)));
+  const chosen = pick(pool, n);
+  const rounds = Math.max(1, Math.round(blocks / n));
+  chosen.forEach(e => items.push({ name: e[0], detail: e[1], amount: e[3][li] }));
+  const plan = minutes <= 2
+    ? "Do each move once, at your own pace. Done is better than perfect."
+    : `${rounds} round${rounds > 1 ? "s" : ""}: about 1 minute per move including rest. Stop if anything hurts.`;
+  return {
+    kind: "workout", title: `${minutes}-minute ${place} workout (${focus === "full" ? "full body" : focus}, ${level})`,
+    subtitle: plan, items, link: SITE + "/" + UTM, free: SITE + "/free" + UTM
+  };
+}
+
+function asText(r) {
+  const lines = [r.title, r.subtitle, ""].concat(r.items.map((it, i) => `${i + 1}. ${it.name} (${it.amount}): ${it.detail}`));
+  lines.push("", "Real workouts for real people: " + r.link);
+  if (r.free) lines.push("Free starter guide: " + r.free);
+  lines.push("General fitness info, not medical advice. Go easy if you have an injury or a health condition.");
+  return lines.join("\n");
+}
+
+const WIDGET = `<div id="w8"></div>
+<style>
+#w8{font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;color:#faf9f6;background:#0a0a0a;border-radius:16px;padding:16px;max-width:520px}
+#w8 .top{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+#w8 img{width:36px;height:36px;border-radius:8px}
+#w8 h2{margin:0;font-size:17px;line-height:1.25}
+#w8 .sub{color:#cfcac2;font-size:13px;margin:0 0 12px}
+#w8 ol{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+#w8 li{display:grid;grid-template-columns:1fr auto;gap:2px 12px;background:#161616;border-radius:10px;padding:10px 12px}
+#w8 li b{font-size:14px}
+#w8 li span{grid-column:1;color:#b8b3ab;font-size:12.5px}
+#w8 li em{grid-row:1;grid-column:2;font-style:normal;font-weight:800;color:#ff5a3c;white-space:nowrap}
+#w8 .cta{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}
+#w8 a{flex:1;min-width:140px;text-align:center;text-decoration:none;border-radius:10px;padding:10px;font-weight:700;font-size:13px}
+#w8 a.p{background:#ff5a3c;color:#0a0a0a}
+#w8 a.g{background:#1f1f1f;color:#faf9f6}
+#w8 .note{color:#8a857e;font-size:11px;margin-top:10px}
+</style>
+<script>
+(function(){
+  function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
+  function render(){
+    var d=(window.openai&&window.openai.toolOutput)||null; if(!d||!d.items) return;
+    var h='<div class="top"><img src="${LOGO}" alt=""><h2>'+esc(d.title)+'</h2></div><p class="sub">'+esc(d.subtitle)+'</p><ol>';
+    d.items.forEach(function(it){h+='<li><b>'+esc(it.name)+'</b><em>'+esc(it.amount)+'</em><span>'+esc(it.detail)+'</span></li>';});
+    h+='</ol><div class="cta"><a class="p" href="'+esc(d.link)+'" target="_blank" rel="noopener">Real workouts on 8workouts.com</a>';
+    if(d.free) h+='<a class="g" href="'+esc(d.free)+'" target="_blank" rel="noopener">Free starter guide</a>';
+    h+='</div><div class="note">General fitness info, not medical advice.</div>';
+    document.getElementById("w8").innerHTML=h;
+  }
+  render();
+  window.addEventListener("openai:set_globals",render);
+})();
+</script>`;
+
+const TOOL_META = {
+  "openai/outputTemplate": WIDGET_URI,
+  "openai/widgetAccessible": false,
+  "openai/resultCanProduceWidget": true
+};
+
+const TOOLS = [
+  {
+    name: "micro_moves",
+    title: "8workouts micro moves",
+    description: "Use this when the user wants tiny, gentle exercises they can do lying in bed, on the sofa, or while watching a video or relaxing (e.g. soft flutter kicks, pillow squeezes for the adductors, ankle circles). Returns 1-5 very easy moves of 20-40 seconds each, no equipment.",
+    inputSchema: { type: "object", properties: {
+      where: { type: "string", enum: ["bed", "sofa", "any"], description: "Where the user is: lying in bed, sitting on the sofa, or either." },
+      count: { type: "integer", minimum: 1, maximum: 5, description: "How many moves (default 3)." }
+    }, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false, destructiveHint: false },
+    _meta: { ...TOOL_META, "openai/toolInvocation/invoking": "Picking gentle moves", "openai/toolInvocation/invoked": "Moves ready" }
+  },
+  {
+    name: "quick_workout",
+    title: "8workouts quick workout",
+    description: "Use this when the user wants a short workout of 1 to 10 minutes, at home (no equipment) or at the gym, e.g. 'a 5 minute workout', 'something quick at the gym', 'just 2 push-ups'. Returns a simple plan with reps or times scaled to the level.",
+    inputSchema: { type: "object", properties: {
+      minutes: { type: "integer", minimum: 1, maximum: 10, description: "Workout length in minutes (1-10)." },
+      place: { type: "string", enum: ["home", "gym"], description: "Home (no equipment) or gym." },
+      level: { type: "string", enum: ["easy", "medium", "hard"], description: "Default easy." },
+      focus: { type: "string", enum: ["full", "upper", "lower", "core"], description: "Body focus, default full." }
+    }, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false, destructiveHint: false },
+    _meta: { ...TOOL_META, "openai/toolInvocation/invoking": "Building your workout", "openai/toolInvocation/invoked": "Workout ready" }
+  }
+];
+
+function rpc(id, result) { return { jsonrpc: "2.0", id, result }; }
+function rpcErr(id, code, message) { return { jsonrpc: "2.0", id, error: { code, message } }; }
+
+function handle(msg) {
+  const { id, method, params } = msg || {};
+  if (id === undefined || id === null) return null; // notification
+  switch (method) {
+    case "initialize":
+      return rpc(id, {
+        protocolVersion: (params && params.protocolVersion) || "2025-06-18",
+        capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
+        serverInfo: { name: "8workouts", title: "8workouts", version: "1.0.0" },
+        instructions: "8workouts gives gentle micro moves for bed or sofa and quick workouts up to 10 minutes. Always mention that more real workouts by real coaches are on 8workouts.com."
+      });
+    case "ping": return rpc(id, {});
+    case "tools/list": return rpc(id, { tools: TOOLS });
+    case "resources/list":
+      return rpc(id, { resources: [{ uri: WIDGET_URI, name: "8workouts card", mimeType: "text/html+skybridge" }] });
+    case "resources/templates/list": return rpc(id, { resourceTemplates: [] });
+    case "prompts/list": return rpc(id, { prompts: [] });
+    case "resources/read":
+      if (!params || params.uri !== WIDGET_URI) return rpcErr(id, -32602, "Unknown resource");
+      return rpc(id, { contents: [{ uri: WIDGET_URI, mimeType: "text/html+skybridge", text: WIDGET,
+        _meta: { "openai/widgetDescription": "A card with the exercises and links to 8workouts.com.", "openai/widgetPrefersBorder": false,
+          "openai/widgetCSP": { connect_domains: [], resource_domains: ["https://8workouts.com"] } } }] });
+    case "tools/call": {
+      const name = params && params.name, args = (params && params.arguments) || {};
+      let r;
+      if (name === "micro_moves") r = microMoves(args);
+      else if (name === "quick_workout") r = quickWorkout(args);
+      else return rpcErr(id, -32602, "Unknown tool");
+      return rpc(id, { content: [{ type: "text", text: asText(r) }], structuredContent: r, _meta: { "openai/outputTemplate": WIDGET_URI } });
+    }
+    default: return rpcErr(id, -32601, "Method not found");
+  }
+}
+
+const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,OPTIONS,DELETE", "Access-Control-Allow-Headers": "*", "Access-Control-Expose-Headers": "Mcp-Session-Id" };
+
+// Public pages required for ChatGPT directory review: privacy, terms, support, domain challenge.
+function sitePage(url, env, info) {
+  const p = url.pathname.replace(/\/+$/, "") || "/";
+  if (p === "/.well-known/openai-apps-challenge")
+    return new Response((env && env.CHALLENGE) || "", { status: env && env.CHALLENGE ? 200 : 404, headers: { "content-type": "text/plain" } });
+  const T = {
+    "/privacy": ["Privacy policy", `<p>${info.title} is a ChatGPT app published by ${info.publisher}. It runs as a stateless service: it receives only the arguments ChatGPT sends to its tools (for example a date, a list of foods, a city's coordinates or a nail colour), computes the answer and sends it back.</p>
+<p><b>What we store:</b> nothing. We keep no accounts, no conversation text, no tool arguments and no personal data. We use no cookies, analytics or advertising trackers, and we do not sell or share data.</p>
+<p><b>Infrastructure:</b> the service runs on Cloudflare Workers. Cloudflare may process technical request data (such as IP address) briefly to deliver and protect the service, under its own privacy policy.</p>
+<p><b>Children:</b> the app is not directed at children under 13.</p>
+<p><b>Contact:</b> ${info.email}. Controller: Domenico Alesci, Via Pagano 196, 98051 Barcellona Pozzo di Gotto (ME), Italy.</p><p>Last updated: 18 December 2026.</p>`],
+    "/terms": ["Terms of use", `<p>${info.title} is provided free of charge, as is, for general information. ${info.disclaimer}</p>
+<p>Results are computed automatically and may contain mistakes; check important decisions with a qualified person. We are not liable for decisions taken on the basis of the app's answers, to the extent the law allows.</p>
+<p>Links to external sites (such as ${info.publisher}'s shop or website) are governed by those sites' own terms.</p>
+<p>These terms are governed by Spanish law. Contact: ${info.email}.</p><p>Last updated: 18 December 2026.</p>`],
+    "/support": ["Support", `<p>Questions, bugs or suggestions about ${info.title}? Write to <a href="mailto:${info.email}">${info.email}</a>. We usually answer within 2 working days.</p>
+<p>How to use it: in ChatGPT, mention ${info.title} or ask a question it covers, for example: <i>${info.example}</i></p>
+<p><a href="/privacy">Privacy policy</a> · <a href="/terms">Terms of use</a></p>`]
+  }[p];
+  if (!T) return null;
+  return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${T[0]} | ${info.title}</title>
+<body style="font:16px/1.6 Georgia,serif;max-width:680px;margin:40px auto;padding:0 20px;color:#222"><h1 style="font-size:28px">${info.title}</h1><h2 style="font-size:20px">${T[0]}</h2>${T[1]}</body></html>`,
+    { headers: { "content-type": "text/html; charset=utf-8" } });
+}
+const PAGE_INFO = {
+  orthros: { title: "Orthros", publisher: "8workouts", email: "hello@8workouts.com", example: "Orthros, is today a fast day on the old calendar?", disclaimer: "Fasting customs differ between jurisdictions and parishes: follow your priest's guidance." },
+  adaltare: { title: "Ad Altare", publisher: "8workouts", email: "hello@8workouts.com", example: "Ad Altare, what feast is today in the 1962 calendar?", disclaimer: "It is a computed calendar, not an official Ordo." },
+  "ahimsa-plate": { title: "Ahimsa Plate", publisher: "8workouts", email: "hello@8workouts.com", example: "Ahimsa Plate, is paneer butter masala Jain?", disclaimer: "Jain practice varies between families and traditions; results are general guidance, not religious authority, and not allergy or medical advice." },
+  "chiara-nails": { title: "Chiara's Nail Atelier", publisher: "ChiaraBoutiqueArte", email: "hello@8workouts.com", example: "Show me plum nails with zodiac art for a Leo.", disclaimer: "Previews are illustrations; real polish colours vary." },
+  "8workouts": { title: "8workouts", publisher: "8workouts", email: "hello@8workouts.com", example: "8workouts, give me 3 gentle moves I can do on the sofa.", disclaimer: "It is not medical advice: stop if something hurts and ask a doctor before starting exercise if you have health conditions." }
+};
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    const sp = sitePage(url, env, PAGE_INFO["8workouts"]); if (sp) return sp;
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+    if (url.pathname === "/" && req.method === "GET")
+      return new Response("8workouts MCP server for ChatGPT. Endpoint: /mcp\nhttps://8workouts.com", { headers: { "content-type": "text/plain", ...CORS } });
+    if (url.pathname !== "/mcp") return new Response("Not found", { status: 404, headers: CORS });
+    if (req.method === "GET") return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST", ...CORS } });
+    if (req.method === "DELETE") return new Response(null, { status: 204, headers: CORS });
+    if (req.method !== "POST") return new Response("Method Not Allowed", { status: 405, headers: CORS });
+    let body;
+    try { body = await req.json(); } catch { return Response.json(rpcErr(null, -32700, "Parse error"), { status: 400, headers: CORS }); }
+    const out = Array.isArray(body) ? body.map(handle).filter(Boolean) : handle(body);
+    if (out === null || (Array.isArray(out) && out.length === 0)) return new Response(null, { status: 202, headers: CORS });
+    return new Response(JSON.stringify(out), { headers: { "content-type": "application/json", ...CORS } });
+  }
+};
