@@ -1,0 +1,389 @@
+// Three ChatGPT apps (stateless MCP servers) in one Cloudflare Worker, chosen by hostname:
+//   orthros.*   -> Orthros: Orthodox feasts and fasts (old and new calendar)
+//   adaltare.*  -> Ad Altare: traditional Latin (1962) calendar, rosary, Latin prayers
+//   nails.*     -> Chiara's Nail Atelier: nail polish try-on with animated plum & gold designs
+const DAY = 86400000;
+const pad = n => String(n).padStart(2, "0");
+const iso = d => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+const mk = (y, m, d) => new Date(Date.UTC(y, m - 1, d));
+const add = (d, n) => new Date(d.getTime() + n * DAY);
+const diff = (a, b) => Math.round((a.getTime() - b.getTime()) / DAY);
+const md = d => `${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+const WD = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+function parseDate(s) {
+  if (s && /^\d{4}-\d{2}-\d{2}$/.test(s)) { const [y, m, d] = s.split("-").map(Number); return mk(y, m, d); }
+  const n = new Date(); return mk(n.getUTCFullYear(), n.getUTCMonth() + 1, n.getUTCDate());
+}
+function westernEaster(y) {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25),
+    g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4,
+    l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451),
+    month = Math.floor((h + l - 7 * m + 114) / 31), day = ((h + l - 7 * m + 114) % 31) + 1;
+  return mk(y, month, day);
+}
+function orthodoxPascha(y) { // Julian computus, then Julian -> Gregorian (+13 days, valid 1900-2099)
+  const a = y % 4, b = y % 7, c = y % 19, d = (19 * c + 15) % 30, e = (2 * a + 4 * b - d + 34) % 7;
+  const month = Math.floor((d + e + 114) / 31), day = ((d + e + 114) % 31) + 1;
+  return add(mk(y, month, day), 13);
+}
+
+// ---------------------------------------------------------------- Orthros
+const O_FIXED = {
+  "09-08": ["Nativity of the Theotokos", "great"], "09-14": ["Exaltation of the Holy Cross", "great"],
+  "11-21": ["Entry of the Theotokos into the Temple", "great"], "12-25": ["Nativity of Christ", "great"],
+  "01-06": ["Theophany (Baptism of the Lord)", "great"], "02-02": ["Meeting of the Lord in the Temple", "great"],
+  "03-25": ["Annunciation", "great"], "08-06": ["Transfiguration", "great"], "08-15": ["Dormition of the Theotokos", "great"],
+  "01-01": ["Circumcision of the Lord and St Basil the Great", "major"], "06-24": ["Nativity of St John the Baptist", "major"],
+  "06-29": ["Holy Apostles Peter and Paul", "major"], "08-29": ["Beheading of St John the Baptist", "major"],
+  "10-01": ["Protection of the Theotokos", "major"], "12-06": ["St Nicholas of Myra", "major"], "01-30": ["Three Holy Hierarchs", "major"]
+};
+const O_MOVE = {
+  "-70": "Sunday of the Publican and the Pharisee (Triodion begins)", "-63": "Sunday of the Prodigal Son",
+  "-56": "Meatfare Sunday (Last Judgement)", "-49": "Cheesefare Sunday (Forgiveness Sunday)", "-48": "Clean Monday: Great Lent begins",
+  "-42": "Sunday of Orthodoxy", "-35": "Sunday of St Gregory Palamas", "-28": "Sunday of the Holy Cross", "-21": "Sunday of St John Climacus",
+  "-14": "Sunday of St Mary of Egypt", "-8": "Lazarus Saturday", "-7": "Palm Sunday (Entry into Jerusalem)", "-3": "Holy Thursday",
+  "-2": "Holy and Great Friday", "-1": "Holy Saturday", "0": "PASCHA: Christ is risen!", "7": "Thomas Sunday",
+  "39": "Ascension of the Lord", "49": "Pentecost (Holy Trinity)", "50": "Monday of the Holy Spirit", "56": "Sunday of All Saints"
+};
+const O_GREAT_MOVE = new Set([-7, 0, 39, 49]);
+function churchDate(d, cal) { return cal === "new" ? d : add(d, -13); } // old calendar = Julian (1900-2099)
+function orthodoxDay(d, cal) {
+  const p = orthodoxPascha(d.getUTCFullYear()), off = diff(d, p), c = churchDate(d, cal), m = md(c), wd = d.getUTCDay();
+  const feasts = [];
+  if (O_FIXED[m]) feasts.push({ name: O_FIXED[m][0], rank: O_FIXED[m][1] });
+  if (O_MOVE[String(off)]) feasts.push({ name: O_MOVE[String(off)], rank: O_GREAT_MOVE.has(off) || off === 0 ? "great" : "moveable" });
+  const greatToday = feasts.some(f => f.rank === "great");
+  let season = "Ordinary time", level = "none", note = "No fast today.";
+  const strict = "Strict fast: no meat, dairy, eggs or fish.";
+  const inRange = (a, b) => m >= a && m <= b;
+  if (off >= 0 && off <= 6) { season = "Bright Week"; level = "free"; note = "Fast-free week: no fasting, even on Wednesday and Friday."; }
+  else if (off >= 50 && off <= 55) { season = "Trinity Week"; level = "free"; note = "Fast-free week after Pentecost."; }
+  else if (off >= -69 && off <= -64) { season = "Triodion"; level = "free"; note = "Fast-free week after the Publican and the Pharisee."; }
+  else if (m >= "12-25" || m <= "01-04") { season = "Christmastide (Svyatki)"; level = "free"; note = "Fast-free days from the Nativity to the eve of Theophany."; }
+  else if (off >= -55 && off <= -49) { season = "Cheesefare Week"; level = "dairy"; note = "No meat; dairy, eggs and fish are still eaten this week."; }
+  else if (off >= -48 && off <= -1) {
+    season = off >= -7 ? "Holy Week" : "Great Lent"; level = "strict"; note = strict;
+    if (wd === 0 || wd === 6) note += " Wine and oil are allowed on Saturday and Sunday.";
+    if (m === "03-25" && off < -7) { level = "fish"; note = "Annunciation: fish, wine and oil are allowed."; }
+    if (off === -7) { level = "fish"; note = "Palm Sunday: fish, wine and oil are allowed."; }
+    if (off === -8) { level = "roe"; note = "Lazarus Saturday: fish roe (caviar), wine and oil are allowed."; }
+    if (off === -2) note = "Holy Friday: the strictest day; many keep a total fast as health allows.";
+  }
+  else if (off >= 57 && m <= "06-28") { season = "Apostles' Fast"; level = (wd === 3 || wd === 5) ? "strict" : "fish"; note = level === "fish" ? "Apostles' Fast: no meat or dairy; fish is usually allowed except on Wednesday and Friday." : strict; }
+  else if (inRange("08-01", "08-14")) { season = "Dormition Fast"; level = m === "08-06" ? "fish" : "strict"; note = m === "08-06" ? "Transfiguration: fish, wine and oil are allowed." : strict + ((wd === 0 || wd === 6) ? " Wine and oil on the weekend." : ""); }
+  else if (inRange("11-15", "12-24")) {
+    season = "Nativity Fast (Advent)";
+    if (m >= "12-20") { level = "strict"; note = strict + " The last days before Christmas are kept strictly."; }
+    else if (m === "11-21") { level = "fish"; note = "Entry of the Theotokos: fish, wine and oil are allowed."; }
+    else { level = (wd === 3 || wd === 5) ? "strict" : "fish"; note = level === "fish" ? "Nativity Fast: no meat or dairy; fish is commonly allowed on most days before December 20." : strict; }
+  }
+  else if (m === "01-05" || m === "08-29" || m === "09-14") { level = "strict"; note = "A strict fast day (" + (m === "01-05" ? "Eve of Theophany" : m === "08-29" ? "Beheading of St John" : "Exaltation of the Cross") + ")."; }
+  else if (wd === 3 || wd === 5) { level = greatToday ? "fish" : "strict"; note = greatToday ? "Wednesday/Friday fast, relaxed for the feast: fish, wine and oil allowed." : "Wednesday and Friday fast: no meat, dairy or eggs (fish usually not)."; }
+  return { date: iso(d), weekday: WD[wd], calendar: cal === "new" ? "New (Revised Julian) calendar" : "Old (Julian) calendar",
+    church_date: cal === "new" ? null : `${iso(c)} (Julian)`, season, feasts, fasting: { level, note },
+    pascha: iso(p), days_from_pascha: off };
+}
+function nextGreatFeast(d, cal) {
+  for (let i = 1; i < 400; i++) { const x = add(d, i), o = orthodoxDay(x, cal); const g = o.feasts.find(f => f.rank === "great"); if (g) return { name: g.name, date: iso(x), in_days: i }; }
+  return null;
+}
+const O_PRAYERS = {
+  "trisagion": ["Trisagion", "Holy God, Holy Mighty, Holy Immortal, have mercy on us. (three times)\nGlory to the Father, and to the Son, and to the Holy Spirit, both now and ever, and unto ages of ages. Amen."],
+  "jesus prayer": ["The Jesus Prayer", "Lord Jesus Christ, Son of God, have mercy on me, a sinner."],
+  "heavenly king": ["O Heavenly King", "O Heavenly King, Comforter, Spirit of Truth, who art everywhere present and fillest all things, Treasury of blessings and Giver of life: come and abide in us, and cleanse us from every stain, and save our souls, O Good One."],
+  "lords prayer": ["The Lord's Prayer", "Our Father, who art in heaven, hallowed be thy name; thy kingdom come; thy will be done on earth, as it is in heaven. Give us this day our daily bread; and forgive us our trespasses, as we forgive those who trespass against us; and lead us not into temptation, but deliver us from the evil one. For thine is the kingdom and the power and the glory, of the Father and of the Son and of the Holy Spirit, now and ever and unto ages of ages. Amen."],
+  "paschal troparion": ["Paschal Troparion", "Christ is risen from the dead, trampling down death by death, and upon those in the tombs bestowing life."],
+  "prayer of st ephrem": ["Prayer of St Ephrem (Lent)", "O Lord and Master of my life, take from me the spirit of sloth, despair, lust of power and idle talk.\nBut give rather the spirit of chastity, humility, patience and love to thy servant.\nYea, O Lord and King, grant me to see my own transgressions and not to judge my brother; for blessed art thou unto ages of ages. Amen."]
+};
+
+// ---------------------------------------------------------------- Ad Altare (1962)
+const L_FIXED = {
+  "01-01": "Octave Day of the Nativity", "01-06": "Epiphany of Our Lord", "02-02": "Purification of the Blessed Virgin Mary (Candlemas)",
+  "03-19": "St Joseph, Spouse of the BVM", "03-25": "Annunciation of the BVM", "06-24": "Nativity of St John the Baptist",
+  "06-29": "Sts Peter and Paul, Apostles", "08-06": "Transfiguration of Our Lord", "08-15": "Assumption of the BVM",
+  "09-08": "Nativity of the BVM", "09-14": "Exaltation of the Holy Cross", "09-29": "Dedication of St Michael the Archangel",
+  "10-07": "Our Lady of the Rosary", "11-01": "All Saints", "11-02": "All Souls", "12-08": "Immaculate Conception of the BVM",
+  "12-24": "Vigil of the Nativity", "12-25": "Nativity of Our Lord (Christmas)", "12-26": "St Stephen, Protomartyr", "12-27": "St John, Apostle and Evangelist", "12-28": "Holy Innocents"
+};
+const L_MOVE = { "-63": "Septuagesima Sunday", "-56": "Sexagesima Sunday", "-49": "Quinquagesima Sunday", "-46": "Ash Wednesday",
+  "-42": "First Sunday of Lent (Quadragesima)", "-35": "Second Sunday of Lent", "-28": "Third Sunday of Lent", "-21": "Fourth Sunday of Lent (Laetare)",
+  "-14": "First Sunday of the Passion", "-7": "Second Sunday of the Passion (Palm Sunday)", "-3": "Holy Thursday", "-2": "Good Friday",
+  "-1": "Holy Saturday (Easter Vigil)", "0": "Easter Sunday", "7": "Low Sunday", "39": "Ascension of Our Lord", "49": "Pentecost (Whitsunday)",
+  "56": "Most Holy Trinity", "60": "Corpus Christi", "68": "Most Sacred Heart of Jesus" };
+const ORD = ["", "First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth", "Tenth", "Eleventh", "Twelfth", "Thirteenth", "Fourteenth", "Fifteenth", "Sixteenth", "Seventeenth", "Eighteenth", "Nineteenth", "Twentieth", "Twenty-first", "Twenty-second", "Twenty-third", "Twenty-fourth"];
+function advent1(y) { const c = mk(y, 12, 25); const wd = c.getUTCDay(); const sun4 = add(c, -(wd === 0 ? 7 : wd)); return add(sun4, -21); }
+function christKing(y) { const d = mk(y, 10, 31); return add(d, -d.getUTCDay()); }
+function emberDays(y) {
+  const e = westernEaster(y), out = new Set();
+  [-39, -37, -36, 52, 54, 55].forEach(n => out.add(iso(add(e, n))));
+  const s1 = mk(y, 9, 1), firstSun = add(s1, (7 - s1.getUTCDay()) % 7), thirdSun = add(firstSun, 14);
+  [3, 5, 6].forEach(n => out.add(iso(add(thirdSun, n))));
+  const a3 = add(advent1(y), 14); [3, 5, 6].forEach(n => out.add(iso(add(a3, n))));
+  return out;
+}
+function latinDay(d) {
+  const y = d.getUTCFullYear(), e = westernEaster(y), off = diff(d, e), m = md(d), wd = d.getUTCDay(), a1 = advent1(y);
+  let season, color;
+  if (d >= a1 && m < "12-25") { season = "Advent"; color = "violet"; }
+  else if (m >= "12-25" || m <= "01-13") { season = "Christmastide"; color = "white"; }
+  else if (off < -63) { season = "Time after Epiphany"; color = "green"; }
+  else if (off < -46) { season = "Septuagesima"; color = "violet"; }
+  else if (off < -14) { season = "Lent"; color = "violet"; }
+  else if (off < 0) { season = "Passiontide"; color = "violet"; }
+  else if (off < 49) { season = "Eastertide"; color = "white"; }
+  else if (off <= 55) { season = "Octave of Pentecost (Eastertide)"; color = "red"; }
+  else { season = "Time after Pentecost"; color = "green"; }
+  let day = L_MOVE[String(off)] || null;
+  if (!day && L_FIXED[m]) day = L_FIXED[m];
+  if (iso(d) === iso(christKing(y))) day = "Our Lord Jesus Christ the King";
+  if (!day && wd === 0) {
+    if (season === "Advent") day = `${ORD[diff(d, a1) / 7 + 1]} Sunday of Advent`;
+    else if (season === "Time after Epiphany") { const n = Math.floor((diff(d, mk(y, 1, 6)) - 1) / 7) + 1; day = n === 1 ? "Holy Family (First Sunday after Epiphany)" : `${ORD[n]} Sunday after Epiphany`; }
+    else if (season === "Eastertide" && off > 7) day = off === 42 ? "Sunday after the Ascension" : `${ORD[off / 7]} Sunday after Easter`;
+    else if (season === "Time after Pentecost") day = `${ORD[off / 7 - 7]} Sunday after Pentecost`;
+    else if (season === "Christmastide") day = (m >= "01-02" && m <= "01-05") ? "Most Holy Name of Jesus" : "Sunday within the Octave of Christmas";
+  }
+  if (season === "Christmastide" && wd !== 0 && m >= "01-02" && m <= "01-05" && !day) {
+    const sunday = [2, 3, 4, 5].some(x => mk(y, 1, x).getUTCDay() === 0);
+    if (!sunday && m === "01-02") day = "Most Holy Name of Jesus";
+  }
+  if (["Ash Wednesday", "Good Friday"].includes(day)) color = "violet";
+  if (off === -2) color = "black";
+  if (day && /Pentecost \(|Sts Peter|St Stephen|Holy Innocents|Exaltation/.test(day)) color = "red";
+  if (day && /Epiphany$|Purification|St Joseph|Annunciation|Nativity|Assumption|Immaculate|All Saints|Trinity|Corpus|Sacred Heart|King|Transfiguration|Rosary|St John, Apostle|Name of Jesus|Holy Family/.test(day)) color = "white";
+  if (day === "All Souls") color = "black";
+  if (day === "Holy Innocents") color = "violet";
+  const ember = emberDays(y).has(iso(d));
+  const fasting = [];
+  if (off === -46 || off === -2) fasting.push("Fast and abstinence");
+  else if (off > -46 && off < -1 && wd !== 0) fasting.push(wd === 5 ? "Lenten fast and abstinence" : "Lenten fast");
+  else if (wd === 5 && !(m >= "12-25" && m <= "12-25") && !(off >= 0 && off <= 6)) fasting.push("Friday abstinence from meat");
+  if (ember) fasting.push("Ember Day: fast (traditionally with partial abstinence)");
+  if (m === "12-24") fasting.push("Vigil of Christmas: traditional fast");
+  return { date: iso(d), weekday: WD[wd], season, liturgical_color: color, day: day || `${WD[wd]} (feria)`, ember_day: ember,
+    fasting: fasting.length ? fasting : ["No special fast"], easter: iso(e), first_sunday_of_advent: iso(a1) };
+}
+const MYST = {
+  joyful: ["The Annunciation", "The Visitation", "The Nativity", "The Presentation in the Temple", "The Finding in the Temple"],
+  sorrowful: ["The Agony in the Garden", "The Scourging at the Pillar", "The Crowning with Thorns", "The Carrying of the Cross", "The Crucifixion"],
+  glorious: ["The Resurrection", "The Ascension", "The Descent of the Holy Ghost", "The Assumption", "The Coronation of Our Lady"]
+};
+const ROSARY_DAY = ["glorious", "joyful", "sorrowful", "glorious", "joyful", "sorrowful", "glorious"];
+const L_PRAYERS = {
+  "pater noster": ["Pater Noster", "Pater noster, qui es in caelis, sanctificetur nomen tuum. Adveniat regnum tuum. Fiat voluntas tua, sicut in caelo et in terra. Panem nostrum quotidianum da nobis hodie, et dimitte nobis debita nostra sicut et nos dimittimus debitoribus nostris. Et ne nos inducas in tentationem, sed libera nos a malo. Amen.", "Our Father, who art in heaven, hallowed be thy name; thy kingdom come; thy will be done on earth as it is in heaven. Give us this day our daily bread; and forgive us our trespasses as we forgive those who trespass against us; and lead us not into temptation, but deliver us from evil. Amen."],
+  "ave maria": ["Ave Maria", "Ave Maria, gratia plena, Dominus tecum. Benedicta tu in mulieribus, et benedictus fructus ventris tui, Iesus. Sancta Maria, Mater Dei, ora pro nobis peccatoribus, nunc et in hora mortis nostrae. Amen.", "Hail Mary, full of grace, the Lord is with thee; blessed art thou among women, and blessed is the fruit of thy womb, Jesus. Holy Mary, Mother of God, pray for us sinners, now and at the hour of our death. Amen."],
+  "gloria patri": ["Gloria Patri", "Gloria Patri, et Filio, et Spiritui Sancto. Sicut erat in principio, et nunc, et semper, et in saecula saeculorum. Amen.", "Glory be to the Father, and to the Son, and to the Holy Ghost. As it was in the beginning, is now, and ever shall be, world without end. Amen."],
+  "salve regina": ["Salve Regina", "Salve, Regina, mater misericordiae; vita, dulcedo et spes nostra, salve. Ad te clamamus, exsules filii Hevae. Ad te suspiramus, gementes et flentes in hac lacrimarum valle. Eia ergo, advocata nostra, illos tuos misericordes oculos ad nos converte. Et Iesum, benedictum fructum ventris tui, nobis post hoc exsilium ostende. O clemens, o pia, o dulcis Virgo Maria.", "Hail, holy Queen, Mother of mercy, our life, our sweetness and our hope. To thee do we cry, poor banished children of Eve; to thee do we send up our sighs, mourning and weeping in this valley of tears. Turn then, most gracious advocate, thine eyes of mercy toward us; and after this our exile show unto us the blessed fruit of thy womb, Jesus. O clement, O loving, O sweet Virgin Mary."],
+  "sub tuum": ["Sub tuum praesidium", "Sub tuum praesidium confugimus, sancta Dei Genetrix. Nostras deprecationes ne despicias in necessitatibus, sed a periculis cunctis libera nos semper, Virgo gloriosa et benedicta.", "We fly to thy protection, O holy Mother of God; despise not our petitions in our necessities, but deliver us always from all dangers, O glorious and blessed Virgin."],
+  "anima christi": ["Anima Christi", "Anima Christi, sanctifica me. Corpus Christi, salva me. Sanguis Christi, inebria me. Aqua lateris Christi, lava me. Passio Christi, conforta me. O bone Iesu, exaudi me. Intra tua vulnera absconde me. Ne permittas me separari a te. Ab hoste maligno defende me. In hora mortis meae voca me, et iube me venire ad te, ut cum Sanctis tuis laudem te in saecula saeculorum. Amen.", "Soul of Christ, sanctify me. Body of Christ, save me. Blood of Christ, inebriate me. Water from the side of Christ, wash me. Passion of Christ, strengthen me. O good Jesus, hear me. Within thy wounds hide me. Suffer me not to be separated from thee. From the malicious enemy defend me. In the hour of my death call me, and bid me come to thee, that with thy saints I may praise thee for ever and ever. Amen."],
+  "credo": ["Symbolum Apostolorum (Apostles' Creed)", "Credo in Deum Patrem omnipotentem, Creatorem caeli et terrae. Et in Iesum Christum, Filium eius unicum, Dominum nostrum, qui conceptus est de Spiritu Sancto, natus ex Maria Virgine, passus sub Pontio Pilato, crucifixus, mortuus, et sepultus, descendit ad inferos, tertia die resurrexit a mortuis, ascendit ad caelos, sedet ad dexteram Dei Patris omnipotentis, inde venturus est iudicare vivos et mortuos. Credo in Spiritum Sanctum, sanctam Ecclesiam catholicam, sanctorum communionem, remissionem peccatorum, carnis resurrectionem, vitam aeternam. Amen.", "I believe in God, the Father Almighty, Creator of heaven and earth; and in Jesus Christ, his only Son, our Lord; who was conceived by the Holy Ghost, born of the Virgin Mary, suffered under Pontius Pilate, was crucified, died, and was buried. He descended into hell; the third day he rose again from the dead; he ascended into heaven, and sitteth at the right hand of God, the Father Almighty; from thence he shall come to judge the living and the dead. I believe in the Holy Ghost, the holy Catholic Church, the communion of saints, the forgiveness of sins, the resurrection of the body, and life everlasting. Amen."],
+  "angelus": ["Angelus", "V. Angelus Domini nuntiavit Mariae. R. Et concepit de Spiritu Sancto. (Ave Maria)\nV. Ecce ancilla Domini. R. Fiat mihi secundum verbum tuum. (Ave Maria)\nV. Et Verbum caro factum est. R. Et habitavit in nobis. (Ave Maria)\nV. Ora pro nobis, sancta Dei Genetrix. R. Ut digni efficiamur promissionibus Christi.", "V. The Angel of the Lord declared unto Mary. R. And she conceived of the Holy Ghost. (Hail Mary)\nV. Behold the handmaid of the Lord. R. Be it done unto me according to thy word. (Hail Mary)\nV. And the Word was made flesh. R. And dwelt among us. (Hail Mary)\nV. Pray for us, O holy Mother of God. R. That we may be made worthy of the promises of Christ."]
+};
+
+// ---------------------------------------------------------------- Nails
+const NAIL_COLORS = { plum: "#5b2a6e", lilac: "#b59ad6", violet: "#7b3fb0", gold: "#d4af37", black: "#141014", red: "#b3141f", burgundy: "#6d1a2c",
+  nude: "#d9b49a", pink: "#f2a7c3", "baby pink": "#f6cfdc", navy: "#1d2a57", emerald: "#0f6b4b", white: "#f5f3ee", silver: "#c0c4cc", coral: "#ff6f61", chocolate: "#5a3a2a" };
+const NAIL_LINKS = {
+  zodiac: "https://www.etsy.com/listing/4632105253", tarot: "https://www.etsy.com/listing/4632111074", celestial: "https://www.etsy.com/listing/4632118612",
+  shop: "https://www.etsy.com/shop/ChiaraBoutiqueArte"
+};
+const SIGNS = ["aries", "taurus", "gemini", "cancer", "leo", "virgo", "libra", "scorpio", "sagittarius", "capricorn", "aquarius", "pisces"];
+function nails(args) {
+  let colorName = String(args.color || "plum").toLowerCase().trim();
+  let hex = /^#?[0-9a-f]{6}$/i.test(colorName) ? (colorName[0] === "#" ? colorName : "#" + colorName) : NAIL_COLORS[colorName];
+  if (!hex) { hex = NAIL_COLORS.plum; colorName = "plum"; }
+  const design = ["none", "zodiac", "tarot", "celestial"].includes(args.design) ? args.design : "none";
+  const notes = [];
+  if (design !== "none" && !["plum", "lilac", "violet"].includes(colorName)) { notes.push("Chiara's animated designs live only on her purple polishes, so the base switched to plum."); colorName = "plum"; hex = NAIL_COLORS.plum; }
+  const sign = SIGNS.includes(String(args.sign || "").toLowerCase()) ? String(args.sign).toLowerCase() : "leo";
+  return {
+    color: colorName, hex, finish: ["glossy", "matte", "chrome", "glitter"].includes(args.finish) ? args.finish : "glossy",
+    shape: ["almond", "oval", "square", "coffin", "stiletto"].includes(args.shape) ? args.shape : "almond",
+    length: ["short", "medium", "long"].includes(args.length) ? args.length : "medium",
+    skin: ["light", "medium", "tan", "deep"].includes(args.skin) ? args.skin : "medium",
+    design, sign, notes, links: NAIL_LINKS, palette: NAIL_COLORS
+  };
+}
+
+// ---------------------------------------------------------------- widgets
+const BASE_CSS = `:root{color-scheme:light dark}body{margin:0}.w{font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;border-radius:16px;padding:16px;max-width:560px}
+h2{margin:0 0 2px;font-size:18px}h3{margin:14px 0 6px;font-size:14px}.sub{margin:0 0 10px;font-size:13px;opacity:.8}.pill{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:700}
+.box{border-radius:12px;padding:10px 12px;margin-top:8px}.note{font-size:11px;opacity:.65;margin-top:10px}`;
+const WIDGET_ORTHROS = `<div class="w" id="w"></div><style>${BASE_CSS}
+.w{background:#1b1430;color:#f4ecd8;border:1px solid #3b2d5e}.w h2{font-family:Georgia,serif;color:#e7c873}.box{background:#261c42}
+.pill.free{background:#2f6b3b;color:#fff}.pill.strict{background:#7a1f2b;color:#fff}.pill.fish{background:#1f5a7a;color:#fff}.pill.dairy{background:#7a5c1f;color:#fff}.pill.roe{background:#1f5a7a;color:#fff}.pill.none{background:#3b2d5e;color:#fff}
+.f{color:#e7c873;font-weight:700}</style><script>
+(function(){function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+function r(){var d=window.openai&&window.openai.toolOutput;if(!d)return;var h="";
+if(d.kind==="day"){var x=d.day;h+='<h2>☦ '+esc(x.weekday)+', '+esc(x.date)+'</h2><p class="sub">'+esc(x.calendar)+(x.church_date?' · church date '+esc(x.church_date):'')+'</p>';
+x.feasts.forEach(function(f){h+='<div class="box"><span class="f">'+esc(f.name)+'</span>'+(f.rank==="great"?' · Great Feast':'')+'</div>'});
+h+='<div class="box"><b>'+esc(x.season)+'</b> <span class="pill '+esc(x.fasting.level)+'">'+esc(x.fasting.level==="none"?"no fast":x.fasting.level==="free"?"fast-free":x.fasting.level==="fish"?"fish allowed":x.fasting.level==="dairy"?"no meat":x.fasting.level==="roe"?"fish roe":"strict fast")+'</span><div>'+esc(x.fasting.note)+'</div></div>';
+if(d.next)h+='<div class="box">Next Great Feast: <span class="f">'+esc(d.next.name)+'</span> on '+esc(d.next.date)+' (in '+d.next.in_days+' days)</div>';}
+if(d.kind==="paschalion"){h+='<h2>☦ Paschalion '+esc(d.year)+'</h2><p class="sub">Civil (Gregorian) dates</p>';d.rows.forEach(function(r){h+='<div class="box"><span class="f">'+esc(r[1])+'</span> · '+esc(r[0])+'</div>'})}
+if(d.kind==="prayer"){h+='<h2>☦ '+esc(d.title)+'</h2><div class="box" style="white-space:pre-line;font-family:Georgia,serif;font-size:15px">'+esc(d.text)+'</div>'}
+h+='<div class="note">Fasting follows common Typikon practice; customs differ between jurisdictions. Follow your priest\\'s guidance, and fasting is relaxed for illness, pregnancy and need.</div>';
+document.getElementById("w").innerHTML=h}r();window.addEventListener("openai:set_globals",r)})();</script>`;
+const WIDGET_LATIN = `<div class="w" id="w"></div><style>${BASE_CSS}
+.w{background:#f7f1e3;color:#2a1d12;border:1px solid #d9c9a3}.w h2{font-family:Georgia,"Times New Roman",serif;color:#7a1414}.box{background:#efe5cc}
+.lat{font-family:Georgia,serif;font-style:italic;font-size:15px}.c{display:inline-block;width:12px;height:12px;border-radius:50%;vertical-align:-1px;margin-right:6px;border:1px solid #0003}
+@media (prefers-color-scheme:dark){.w{background:#1d1712;color:#efe4cc;border-color:#4a3b28}.box{background:#2a2118}.w h2{color:#e0a96d}}</style><script>
+(function(){var C={violet:"#5b2a86",white:"#fff",green:"#2e7d32",red:"#b71c1c",black:"#111",rose:"#e8a0b4"};function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+function r(){var d=window.openai&&window.openai.toolOutput;if(!d)return;var h="";
+if(d.kind==="day"){var x=d.day;h+='<h2>✠ '+esc(x.day)+'</h2><p class="sub">'+esc(x.weekday)+', '+esc(x.date)+' · '+esc(x.season)+'</p><div class="box"><span class="c" style="background:'+(C[x.liturgical_color]||"#999")+'"></span>Liturgical colour: <b>'+esc(x.liturgical_color)+'</b>'+(x.ember_day?' · <b>Ember Day</b>':'')+'</div><div class="box">'+x.fasting.map(esc).join('<br>')+'</div>'}
+if(d.kind==="rosary"){h+='<h2>✠ The '+esc(d.set)+' Mysteries</h2><p class="sub">'+esc(d.weekday)+' · traditional weekly order</p>';d.mysteries.forEach(function(m,i){h+='<div class="box">'+(i+1)+'. <b>'+esc(m)+'</b></div>'})}
+if(d.kind==="prayer"){h+='<h2>✠ '+esc(d.title)+'</h2><div class="box lat" style="white-space:pre-line">'+esc(d.latin)+'</div><div class="box" style="white-space:pre-line">'+esc(d.english)+'</div>'}
+h+='<div class="note">Traditional (1962) calendar, computed. Particular feasts and local customs may differ: check your Ordo or parish.</div>';
+document.getElementById("w").innerHTML=h}r();window.addEventListener("openai:set_globals",r)})();</script>`;
+const WIDGET_NAILS = `<div class="w" id="w"><div class="top"><div><h2>Chiara's Nail Atelier</h2><p class="sub" id="sub"></p></div></div><div id="stage"></div><div id="ctl"></div><div id="cta"></div><div class="note">Illustration only: real colours vary with light and screen.</div></div>
+<style>${BASE_CSS}
+.w{background:radial-gradient(120% 90% at 50% 0%,#2b1440 0%,#120a1c 70%);color:#f3e8ff;border:1px solid #3a2252}.w h2{font-family:Georgia,serif;color:#e6c46a}
+#stage svg{width:100%;height:auto;display:block}.row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center}.row span{font-size:12px;opacity:.75;min-width:52px}
+.sw{width:22px;height:22px;border-radius:50%;border:2px solid #0000;cursor:pointer;padding:0}.sw.on{border-color:#e6c46a}
+.ch{background:#2a1940;color:#f3e8ff;border:1px solid #4a2d6a;border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer}.ch.on{background:#e6c46a;color:#1a0e26;border-color:#e6c46a}
+.cta{display:block;text-align:center;margin-top:12px;background:#e6c46a;color:#1a0e26;text-decoration:none;font-weight:800;border-radius:10px;padding:10px}
+.say{font-family:Georgia,serif;font-style:italic;color:#e6c46a;font-size:13px;margin:6px 0 0}
+@keyframes tw{0%,100%{opacity:.25}50%{opacity:1}}@keyframes draw{0%{stroke-dashoffset:60}60%,100%{stroke-dashoffset:0}}@keyframes sh{0%{transform:translateX(-30px)}100%{transform:translateX(30px)}}@keyframes fl{0%,100%{transform:translateY(0)}50%{transform:translateY(-1.5px)}}
+.tw{animation:tw 2.4s ease-in-out infinite}.dr{stroke-dasharray:60;animation:draw 4s ease-in-out infinite}.fl{animation:fl 3s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.tw,.dr,.fl{animation:none}}</style><script>
+(function(){
+var S=null,SK={light:"#f1d3bf",medium:"#d9a883",tan:"#b98057",deep:"#6e4630"},SH=["almond","oval","square","coffin","stiletto"],FI=["glossy","matte","chrome","glitter"],DE=["none","zodiac","tarot","celestial"];
+var GLY={aries:"♈",taurus:"♉",gemini:"♊",cancer:"♋",leo:"♌",virgo:"♍",libra:"♎",scorpio:"♏",sagittarius:"♐",capricorn:"♑",aquarius:"♒",pisces:"♓"};
+var TAROT=["☀","☾","★","⚖","♛"];
+function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+function nailPath(w,h,shape){return nailTop(w,h,shape).replace(/ Z$/," Q"+(w/2)+","+(h-7)+" 0,"+h+" Z")}
+function nailTop(w,h,shape){var r=w/2;if(shape==="square")return "M0,"+h+" L0,6 Q0,0 6,0 L"+(w-6)+",0 Q"+w+",0 "+w+",6 L"+w+","+h+" Z";
+if(shape==="coffin")return "M0,"+h+" L"+(w*0.18)+",0 L"+(w*0.82)+",0 L"+w+","+h+" Z";
+if(shape==="stiletto")return "M0,"+h+" Q0,"+(h*0.35)+" "+r+",-"+(h*0.18)+" Q"+w+","+(h*0.35)+" "+w+","+h+" Z";
+if(shape==="oval")return "M0,"+h+" L0,"+r+" A"+r+","+r+" 0 0 1 "+w+","+r+" L"+w+","+h+" Z";
+return "M0,"+h+" L0,"+(r*1.2)+" Q0,-"+(r*0.4)+" "+r+",-"+(r*0.5)+" Q"+w+",-"+(r*0.4)+" "+w+","+(r*1.2)+" L"+w+","+h+" Z"}
+function draw(){var d=S,len={short:22,medium:32,long:44}[d.length]||32,skin=SK[d.skin]||SK.medium;
+var F=[[118,150,26,120,-14],[160,96,28,170,-5],[205,84,28,180,2],[250,98,27,165,9],[290,140,23,120,18]];
+var o='<svg viewBox="0 0 400 380" role="img" aria-label="Hand with painted nails"><defs><linearGradient id="gl" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>'
++'<radialGradient id="ch" cx=".3" cy=".2" r="1"><stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset=".35" stop-color="'+d.hex+'"/><stop offset="1" stop-color="#000" stop-opacity=".6"/></radialGradient>'
++'<pattern id="gt" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill="'+d.hex+'"/><circle cx="1.5" cy="1.5" r=".9" fill="#fff" opacity=".7"/><circle cx="4.5" cy="4" r=".7" fill="#e6c46a" opacity=".9"/></pattern></defs>';
+o+='<path d="M140,380 C132,330 120,292 124,262 Q128,236 160,240 L300,236 Q330,238 330,268 C330,300 318,335 312,380 Z" fill="'+skin+'"/><path d="M150,300 Q200,318 260,300" stroke="#0001" stroke-width="2" fill="none"/>';
+F.forEach(function(f,i){var x=f[0],y=f[1],w=f[2],h=f[3],a=f[4];if(i===0){o+='<g transform="rotate(-38 '+(x+w/2)+' '+(y+h)+')">'}else{o+='<g transform="rotate('+a+' '+(x+w/2)+' '+(y+h)+')">'}
+o+='<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+(w/2)+'" fill="'+skin+'"/><rect x="'+x+'" y="'+(y+h*0.42)+'" width="'+w+'" height="1.2" fill="#0002"/>';
+var nw=w-6,nx=x+3,ny=y+6-(len-30),fill=d.finish==="chrome"?"url(#ch)":d.finish==="glitter"?"url(#gt)":d.hex;
+o+='<g transform="translate('+nx+','+ny+')"><g class="'+(d.design!=="none"?"fl":"")+'"><clipPath id="c'+i+'"><path d="'+nailPath(nw,len,d.shape)+'"/></clipPath><path d="'+nailPath(nw,len,d.shape)+'" fill="'+fill+'" stroke="#0003" stroke-width=".6"/>';
+o+='<g clip-path="url(#c'+i+')">'+deco(i,nw,len)+(d.finish==="glossy"||d.finish==="chrome"?'<g transform="rotate(12)"><rect x="-20" y="2" width="14" height="'+(len+10)+'" fill="url(#gl)" style="animation:sh 3.5s ease-in-out infinite alternate"/></g>':'')+'</g>';
+if(d.finish==="matte")o+='<path d="'+nailPath(nw,len,d.shape)+'" fill="#fff" opacity=".06"/>';
+o+='</g></g></g>'});
+if(d.design!=="none"){for(var k=0;k<14;k++){var sx=40+((k*73)%330),sy=20+((k*41)%120);o+='<text x="'+sx+'" y="'+sy+'" fill="#e6c46a" font-size="'+(6+k%4*2)+'" class="tw" style="animation-delay:'+(k*0.3)+'s">✦</text>'}}
+o+='</svg>';document.getElementById("stage").innerHTML=o}
+function deco(i,w,h){var d=S;if(d.design==="none")return "";var g="#e6c46a",c=w/2,o="";
+for(var k=0;k<4;k++){o+='<circle cx="'+(3+((k*7+i*5)%(w-6)))+'" cy="'+(4+((k*11+i*3)%(h-8)))+'" r=".8" fill="#fff" class="tw" style="animation-delay:'+(k*0.5+i*0.2)+'s"/>'}
+if(d.design==="zodiac"){var gl=i===2?GLY[d.sign]+"\\uFE0E":"";if(gl)return o+'<text x="'+c+'" y="'+(h*0.62)+'" text-anchor="middle" font-size="'+(w*0.6)+'" fill="'+g+'" class="tw">'+gl+'</text>';
+return o+'<polyline points="'+(w*0.2)+','+(h*0.7)+' '+(w*0.45)+','+(h*0.4)+' '+(w*0.7)+','+(h*0.55)+' '+(w*0.8)+','+(h*0.2)+'" fill="none" stroke="'+g+'" stroke-width=".9" class="dr" style="animation-delay:'+(i*0.4)+'s"/><circle cx="'+(w*0.45)+'" cy="'+(h*0.4)+'" r="1.3" fill="'+g+'"/><circle cx="'+(w*0.8)+'" cy="'+(h*0.2)+'" r="1.3" fill="'+g+'"/>'}
+if(d.design==="tarot")return o+'<rect x="'+(w*0.2)+'" y="'+(h*0.18)+'" width="'+(w*0.6)+'" height="'+(h*0.62)+'" fill="none" stroke="'+g+'" stroke-width=".8" rx="1.5"/><text x="'+c+'" y="'+(h*0.62)+'" text-anchor="middle" font-size="'+(w*0.42)+'" fill="'+g+'" class="tw" style="animation-delay:'+(i*0.3)+'s">'+TAROT[i]+"\\uFE0E"+'</text>';
+return o+'<path d="M'+(c+3)+','+(h*0.3)+' a6,6 0 1 0 0,'+(h*0.32)+' a4.5,4.5 0 1 1 0,-'+(h*0.32)+'" fill="'+g+'" class="tw"/><path d="M'+(w*0.15)+','+(h*0.85)+' Q'+c+','+(h*0.7)+' '+(w*0.85)+','+(h*0.85)+'" stroke="'+g+'" stroke-width=".8" fill="none" class="dr"/>'}
+function ctl(){var d=S,h='<div class="row"><span>Colour</span>';Object.keys(d.palette).forEach(function(k){h+='<button class="sw'+(k===d.color?' on':'')+'" title="'+k+'" aria-label="'+k+'" data-c="'+k+'" style="background:'+d.palette[k]+'"></button>'});h+='</div>';
+function chips(lbl,key,arr){var s='<div class="row"><span>'+lbl+'</span>';arr.forEach(function(v){s+='<button class="ch'+(d[key]===v?' on':'')+'" data-k="'+key+'" data-v="'+v+'">'+v+'</button>'});return s+'</div>'}
+h+=chips("Shape","shape",SH)+chips("Finish","finish",FI)+chips("Length","length",["short","medium","long"])+chips("Skin","skin",["light","medium","tan","deep"])+chips("Chiara","design",DE);
+if(d.design==="zodiac"){h+=chips("Sign","sign",Object.keys(GLY))}
+document.getElementById("ctl").innerHTML=h;
+document.querySelectorAll("#ctl .sw").forEach(function(b){b.onclick=function(){S.color=b.dataset.c;S.hex=S.palette[S.color];if(S.design!=="none"&&["plum","lilac","violet"].indexOf(S.color)<0){S.design="none"}up()}});
+document.querySelectorAll("#ctl .ch").forEach(function(b){b.onclick=function(){S[b.dataset.k]=b.dataset.v;if(b.dataset.k==="design"&&b.dataset.v!=="none"&&["plum","lilac","violet"].indexOf(S.color)<0){S.color="plum";S.hex=S.palette.plum}up()}})}
+function up(){var d=S;document.getElementById("sub").textContent=d.color+" · "+d.finish+" · "+d.shape+(d.design!=="none"?" · Chiara "+d.design+(d.design==="zodiac"?" ("+d.sign+")":""):"");draw();ctl();
+var c='';if(d.design!=="none"){c+='<p class="say">✨ Chiara\\'s '+esc(d.design)+' art comes alive on purple polish.</p><a class="cta" target="_blank" rel="noopener" href="'+esc(d.links[d.design])+'">Get the '+esc(d.design)+' nail decals 💜</a>'}else{c+='<a class="cta" target="_blank" rel="noopener" href="'+esc(d.links.shop)+'">Try Chiara\\'s plum &amp; gold nail art ✨</a>'}
+(d.notes||[]).forEach(function(n){c+='<p class="note">'+esc(n)+'</p>'});document.getElementById("cta").innerHTML=c;
+try{window.openai&&window.openai.setWidgetState&&window.openai.setWidgetState({look:{color:d.color,shape:d.shape,finish:d.finish,design:d.design}})}catch(e){}}
+function r(){var d=window.openai&&window.openai.toolOutput;if(!d||!d.hex)return;S=JSON.parse(JSON.stringify(d));up()}r();window.addEventListener("openai:set_globals",r)})();</script>`;
+
+// ---------------------------------------------------------------- app definitions
+function toolMeta(uri, inv, done) { return { "openai/outputTemplate": uri, "openai/widgetAccessible": false, "openai/toolInvocation/invoking": inv, "openai/toolInvocation/invoked": done }; }
+const RO = { readOnlyHint: true, openWorldHint: false, destructiveHint: false };
+const APPS = {
+  orthros: {
+    name: "orthros", title: "Orthros", uri: "ui://widget/orthros-v1.html", widget: WIDGET_ORTHROS,
+    instructions: "Orthros answers Orthodox Christian calendar questions: feasts, fasting rules for a day, Pascha dates and common prayers, on the old (Julian) or new calendar. Fasting customs differ by jurisdiction: always suggest following one's priest.",
+    tools: [
+      { name: "orthodox_day", title: "Orthodox day: feasts and fasting", description: "Use this when someone asks what Orthodox feast is today or on a date, whether it is a fast day, what can be eaten, or which fast/season it is (Great Lent, Nativity Fast, Apostles' Fast, Dormition Fast). Works for the old (Julian) and new calendar.",
+        inputSchema: { type: "object", properties: { date: { type: "string", description: "Civil date YYYY-MM-DD; default today." }, calendar: { type: "string", enum: ["old", "new"], description: "old = Julian (Russia, Serbia, Georgia, Jerusalem, Athos); new = Revised Julian (Greece, Romania, Antioch, OCA...). Default old." } }, additionalProperties: false },
+        run: a => { const cal = a.calendar === "new" ? "new" : "old", d = parseDate(a.date), day = orthodoxDay(d, cal), next = nextGreatFeast(d, cal);
+          const text = [`${day.weekday} ${day.date} (${day.calendar}${day.church_date ? ", church date " + day.church_date : ""})`, ...day.feasts.map(f => `Feast: ${f.name}${f.rank === "great" ? " (Great Feast)" : ""}`), `Season: ${day.season}`, `Fasting: ${day.fasting.note}`, next ? `Next Great Feast: ${next.name} on ${next.date} (in ${next.in_days} days)` : ""].filter(Boolean).join("\n");
+          return [text, { kind: "day", day, next }]; } },
+      { name: "paschalion", title: "Pascha and moveable feasts", description: "Use this when someone asks the date of Orthodox Easter (Pascha) in a year, when Great Lent starts, or the dates of Palm Sunday, Ascension, Pentecost or the Apostles' Fast; also compares with Western Easter.",
+        inputSchema: { type: "object", properties: { year: { type: "integer", minimum: 1900, maximum: 2099 } }, additionalProperties: false },
+        run: a => { const y = Math.min(2099, Math.max(1900, Number(a.year) || new Date().getUTCFullYear())), p = orthodoxPascha(y), w = westernEaster(y);
+          const rows = [["Triodion begins (Publican and Pharisee)", iso(add(p, -70))], ["Meatfare Sunday", iso(add(p, -56))], ["Forgiveness Sunday", iso(add(p, -49))], ["Clean Monday (Great Lent)", iso(add(p, -48))], ["Palm Sunday", iso(add(p, -7))], ["Holy Friday", iso(add(p, -2))], ["PASCHA", iso(p)], ["Ascension", iso(add(p, 39))], ["Pentecost", iso(add(p, 49))], ["All Saints", iso(add(p, 56))], ["Apostles' Fast begins", iso(add(p, 57))], ["Western Easter (for comparison)", iso(w)]];
+          return [`Pascha ${y}: ${iso(p)}${iso(p) === iso(w) ? " (same day as Western Easter)" : ` (Western Easter: ${iso(w)})`}\n` + rows.map(r => `${r[0]}: ${r[1]}`).join("\n"), { kind: "paschalion", year: y, rows }]; } },
+      { name: "orthodox_prayer", title: "Orthodox prayer", description: "Use this when someone asks for the text of a common Orthodox prayer: Trisagion, Jesus Prayer, O Heavenly King, Lord's Prayer, Paschal Troparion, Prayer of St Ephrem.",
+        inputSchema: { type: "object", properties: { name: { type: "string", enum: Object.keys(O_PRAYERS) } }, required: ["name"], additionalProperties: false },
+        run: a => { const p = O_PRAYERS[a.name] || O_PRAYERS["trisagion"]; return [`${p[0]}\n\n${p[1]}`, { kind: "prayer", title: p[0], text: p[1] }]; } }
+    ]
+  },
+  adaltare: {
+    name: "adaltare", title: "Ad Altare", uri: "ui://widget/adaltare-v1.html", widget: WIDGET_LATIN,
+    instructions: "Ad Altare serves traditional Catholics: the 1962 (Tridentine) liturgical calendar for a date (season, Sunday or feast, colour, Ember Days, traditional fasting), the Rosary mysteries of the day and classic Latin prayers with English. It is computed, not an official Ordo.",
+    tools: [
+      { name: "traditional_calendar", title: "Traditional Latin calendar (1962)", description: "Use this when someone asks about the traditional Latin Mass calendar for a date: liturgical season, which Sunday or feast it is, the vestment colour, Ember Days, Septuagesima, or traditional fasting and abstinence.",
+        inputSchema: { type: "object", properties: { date: { type: "string", description: "YYYY-MM-DD; default today." } }, additionalProperties: false },
+        run: a => { const day = latinDay(parseDate(a.date)); return [`${day.day}, ${day.weekday} ${day.date}\nSeason: ${day.season}\nColour: ${day.liturgical_color}${day.ember_day ? "\nEmber Day" : ""}\nFasting: ${day.fasting.join("; ")}\nEaster this year: ${day.easter}`, { kind: "day", day }]; } },
+      { name: "rosary_today", title: "Rosary mysteries of the day", description: "Use this when someone wants to pray the Rosary and asks which mysteries are prayed today or on a given day (traditional Joyful, Sorrowful and Glorious mysteries).",
+        inputSchema: { type: "object", properties: { date: { type: "string", description: "YYYY-MM-DD; default today." } }, additionalProperties: false },
+        run: a => { const d = parseDate(a.date), set = ROSARY_DAY[d.getUTCDay()]; return [`${WD[d.getUTCDay()]}: the ${set} mysteries\n` + MYST[set].map((m, i) => `${i + 1}. ${m}`).join("\n"), { kind: "rosary", weekday: WD[d.getUTCDay()], set: set[0].toUpperCase() + set.slice(1), mysteries: MYST[set] }]; } },
+      { name: "latin_prayer", title: "Latin prayer with English", description: "Use this when someone wants a classic prayer in Latin (with English): Pater Noster, Ave Maria, Gloria Patri, Salve Regina, Sub tuum praesidium, Anima Christi, Apostles' Creed, Angelus.",
+        inputSchema: { type: "object", properties: { name: { type: "string", enum: Object.keys(L_PRAYERS) } }, required: ["name"], additionalProperties: false },
+        run: a => { const p = L_PRAYERS[a.name] || L_PRAYERS["pater noster"]; return [`${p[0]}\n\n${p[1]}\n\n${p[2]}`, { kind: "prayer", title: p[0], latin: p[1], english: p[2] }]; } }
+    ]
+  },
+  nails: {
+    name: "chiara-nails", title: "Chiara's Nail Atelier", uri: "ui://widget/chiara-nails-v1.html", widget: WIDGET_NAILS,
+    instructions: "Chiara's Nail Atelier shows how a nail polish colour, finish and shape would look on a hand, with live controls. On purple polishes it can add ChiaraBoutiqueArte's animated plum-and-gold designs (zodiac, tarot, celestial), which link to her printable nail decals.",
+    tools: [
+      { name: "try_nails", title: "Try a nail look", description: "Use this when someone wants to see or try a nail polish colour, finish (glossy, matte, chrome, glitter), nail shape or length on a hand, or wants zodiac, tarot or celestial nail art. Shows an interactive preview they can change.",
+        inputSchema: { type: "object", properties: {
+          color: { type: "string", description: "Colour name (plum, lilac, violet, gold, black, red, burgundy, nude, pink, baby pink, navy, emerald, white, silver, coral, chocolate) or a hex like #aa3366." },
+          finish: { type: "string", enum: ["glossy", "matte", "chrome", "glitter"] }, shape: { type: "string", enum: ["almond", "oval", "square", "coffin", "stiletto"] },
+          length: { type: "string", enum: ["short", "medium", "long"] }, skin: { type: "string", enum: ["light", "medium", "tan", "deep"] },
+          design: { type: "string", enum: ["none", "zodiac", "tarot", "celestial"], description: "Chiara's animated plum and gold art (only on purple polish)." },
+          sign: { type: "string", enum: SIGNS, description: "Zodiac sign for the zodiac design." } }, additionalProperties: false },
+        run: a => { const r = nails(a); return [`Preview: ${r.color} (${r.hex}), ${r.finish}, ${r.shape}, ${r.length}${r.design !== "none" ? `, Chiara ${r.design} design${r.design === "zodiac" ? " (" + r.sign + ")" : ""}` : ""}. ${r.notes.join(" ")} Matching printable nail decals by ChiaraBoutiqueArte: ${r.design !== "none" ? r.links[r.design] : r.links.shop}`, r]; } }
+    ]
+  }
+};
+
+function rpc(id, result) { return { jsonrpc: "2.0", id, result }; }
+function rpcErr(id, code, message) { return { jsonrpc: "2.0", id, error: { code, message } }; }
+function handle(app, msg) {
+  const { id, method, params } = msg || {};
+  if (id === undefined || id === null) return null;
+  if (method === "initialize") return rpc(id, { protocolVersion: (params && params.protocolVersion) || "2025-06-18", capabilities: { tools: { listChanged: false }, resources: { listChanged: false } }, serverInfo: { name: app.name, title: app.title, version: "1.0.0" }, instructions: app.instructions });
+  if (method === "ping") return rpc(id, {});
+  if (method === "tools/list") return rpc(id, { tools: app.tools.map(t => ({ name: t.name, title: t.title, description: t.description, inputSchema: t.inputSchema, annotations: RO, _meta: toolMeta(app.uri, "Working…", "Ready") })) });
+  if (method === "resources/list") return rpc(id, { resources: [{ uri: app.uri, name: app.title + " card", mimeType: "text/html+skybridge" }] });
+  if (method === "resources/templates/list") return rpc(id, { resourceTemplates: [] });
+  if (method === "prompts/list") return rpc(id, { prompts: [] });
+  if (method === "resources/read") {
+    if (!params || params.uri !== app.uri) return rpcErr(id, -32602, "Unknown resource");
+    return rpc(id, { contents: [{ uri: app.uri, mimeType: "text/html+skybridge", text: app.widget, _meta: { "openai/widgetDescription": app.title + " card", "openai/widgetPrefersBorder": false, "openai/widgetCSP": { connect_domains: [], resource_domains: [] } } }] });
+  }
+  if (method === "tools/call") {
+    const t = app.tools.find(x => x.name === (params && params.name));
+    if (!t) return rpcErr(id, -32602, "Unknown tool");
+    try { const [text, data] = t.run((params && params.arguments) || {}); return rpc(id, { content: [{ type: "text", text }], structuredContent: data, _meta: { "openai/outputTemplate": app.uri } }); }
+    catch (e) { return rpc(id, { content: [{ type: "text", text: "Error: " + e.message }], isError: true }); }
+  }
+  return rpcErr(id, -32601, "Method not found");
+}
+const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,OPTIONS,DELETE", "Access-Control-Allow-Headers": "*", "Access-Control-Expose-Headers": "Mcp-Session-Id" };
+function pickApp(host) { return host.startsWith("adaltare") ? APPS.adaltare : host.startsWith("chiara-nails") || host.startsWith("nails") ? APPS.nails : APPS.orthros; }
+const EXPORTED = {
+  async fetch(req) {
+    const url = new URL(req.url), app = pickApp(url.hostname);
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+    if (url.pathname === "/" && req.method === "GET") return new Response(`${app.title}: MCP server for ChatGPT. Endpoint: /mcp`, { headers: { "content-type": "text/plain; charset=utf-8", ...CORS } });
+    if (url.pathname === "/preview" && req.method === "GET") return new Response(`<!doctype html><meta charset="utf-8"><body style="margin:20px;background:#888">${app.widget}`, { headers: { "content-type": "text/html; charset=utf-8" } });
+    if (url.pathname !== "/mcp") return new Response("Not found", { status: 404, headers: CORS });
+    if (req.method === "GET") return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST", ...CORS } });
+    if (req.method === "DELETE") return new Response(null, { status: 204, headers: CORS });
+    if (req.method !== "POST") return new Response("Method Not Allowed", { status: 405, headers: CORS });
+    let body; try { body = await req.json(); } catch { return Response.json(rpcErr(null, -32700, "Parse error"), { status: 400, headers: CORS }); }
+    const out = Array.isArray(body) ? body.map(m => handle(app, m)).filter(Boolean) : handle(app, body);
+    if (out === null || (Array.isArray(out) && !out.length)) return new Response(null, { status: 202, headers: CORS });
+    return new Response(JSON.stringify(out), { headers: { "content-type": "application/json", ...CORS } });
+  }
+};
+
+export default EXPORTED;
