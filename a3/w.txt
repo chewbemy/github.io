@@ -1,6 +1,7 @@
 // Three ChatGPT apps (stateless MCP servers) in one Cloudflare Worker, chosen by hostname:
 //   orthros.*   -> Orthros: Orthodox feasts and fasts (old and new calendar)
 //   adaltare.*  -> Ad Altare: traditional Latin (1962) calendar, rosary, Latin prayers
+//   ahimsa.*    -> Ahimsa Plate: Jain diet checker and meal times
 //   nails.*     -> Chiara's Nail Atelier: nail polish try-on with animated plum & gold designs
 const DAY = 86400000;
 const pad = n => String(n).padStart(2, "0");
@@ -205,6 +206,88 @@ function nails(args) {
   };
 }
 
+
+// ---------------------------------------------------------------- Ahimsa Plate (Jain food)
+// status: ok = generally fine; no = avoided by observant Jains; care = depends on practice or preparation
+const J = [
+  // animal products
+  [["meat","chicken","beef","pork","lamb","mutton","bacon","ham","sausage","salami","turkey","duck"],"no","Meat involves killing animals (violates ahimsa)."],
+  [["fish","tuna","salmon","shrimp","prawn","crab","lobster","squid","octopus","anchovy","seafood","oyster","mussel","clam"],"no","Fish and seafood are animals."],
+  [["egg","eggs","mayonnaise","mayo","meringue","omelette"],"no","Eggs are not eaten (potential life)."],
+  [["gelatin","gelatine","jelly","gummy","marshmallow","collagen","isinglass"],"no","Usually made from animal bones or skin."],
+  [["honey"],"no","Honey harms bees and is one of the forbidden foods (abhakshya)."],
+  [["alcohol","wine","beer","vodka","rum","whisky","whiskey","liquor","sake","gin","cider"],"no","Alcohol is forbidden (fermentation breeds micro-organisms and clouds the mind)."],
+  [["lard","tallow","suet","animal fat","fish sauce","oyster sauce","worcestershire","anchovy paste","bone broth","stock cube","chicken stock","beef stock"],"no","Animal-derived."],
+  [["butter","makhan"],"care","Traditionally butter (makhan) is avoided as it is thought to breed micro-organisms; clarified ghee is widely accepted."],
+  [["ghee","clarified butter"],"ok","Ghee is widely used in Jain cooking."],
+  [["milk","yogurt","yoghurt","curd","dahi","paneer","cream","buttermilk","chaas","khoa","ice cream"],"care","Dairy is eaten by most Jains (some follow a vegan practice). Curd should be fresh (same day) and not mixed raw with pulses (dvidal)."],
+  [["cheese","parmesan","mozzarella","cheddar","feta","brie","gouda","pecorino"],"care","Many cheeses use animal rennet: choose microbial/vegetable rennet. Aged cheese is avoided by stricter Jains."],
+  // root and underground vegetables (anantkay)
+  [["potato","potatoes","fries","potato chips","crisps","aloo"],"no","Root vegetable (anantkay): uprooting kills the whole plant and countless micro-organisms."],
+  [["onion","onions","shallot","spring onion","scallion","leek","chives"],"no","Onion family grows underground and is avoided."],
+  [["garlic"],"no","Garlic is a bulb grown underground."],
+  [["carrot","carrots","beetroot","beet","radish","daikon","turnip","parsnip","sweet potato","yam","cassava","tapioca","taro","arbi","jicama","celeriac","horseradish","wasabi"],"no","Root vegetable (anantkay)."],
+  [["ginger","fresh ginger","adrak"],"no","Fresh ginger is a root; dried ginger powder (sonth) is commonly accepted."],
+  [["dry ginger","ginger powder","sonth","sunth"],"ok","Dried ginger powder is accepted by most Jains."],
+  [["turmeric","fresh turmeric","haldi"],"care","Fresh turmeric root is avoided; dried turmeric powder is commonly used."],
+  [["mushroom","mushrooms","truffle","fungus","fungi"],"no","Fungi are avoided (they grow in damp, micro-organism-rich places)."],
+  [["yeast","bread","pizza dough","beer yeast","nutritional yeast","marmite","vegemite"],"care","Yeast and fermented doughs are avoided by stricter Jains; yeast-free breads (roti, chapati, unleavened) are safe."],
+  [["vinegar","soy sauce","miso","kimchi","sauerkraut","kombucha","tempeh","idli","dosa batter","fermented"],"care","Fermented foods are avoided by stricter Jains (fermentation breeds micro-organisms)."],
+  [["eggplant","brinjal","aubergine","baingan"],"no","Brinjal is one of the 22 forbidden foods (many seeds)."],
+  [["fig","figs","anjeer","banyan fruit","peepal fruit"],"no","Figs (udumbar fruits) are forbidden: they host many tiny insects."],
+  [["cauliflower","broccoli"],"care","Allowed in principle but must be checked carefully for insects; many avoid them."],
+  [["sprouts","sprouted","bean sprouts","moong sprouts","alfalfa sprouts"],"care","Sprouts are living plants; many Jains avoid them."],
+  [["pickle","achar","pickled"],"care","Pickles are avoided if kept beyond the time limit (traditionally a few days)."],
+  [["ice","snow","hail","ice cube"],"care","Ice is listed among traditional abhakshya; many modern Jains are relaxed about it."],
+  // generally fine
+  [["rice","wheat","flour","atta","roti","chapati","poha","semolina","sooji","rava","oats","barley","millet","bajra","jowar","ragi","corn","maize","quinoa","pasta"],"ok","Grains are fine (pasta: check it is egg-free)."],
+  [["lentil","lentils","dal","moong","masoor","chana","chickpea","chickpeas","rajma","kidney beans","beans","peas","urad","toor","soybean","soy","tofu","hummus"],"ok","Pulses are fine (don't mix raw dairy with pulses: dvidal)."],
+  [["tomato","tomatoes","cucumber","zucchini","courgette","pumpkin","bottle gourd","lauki","bitter gourd","karela","okra","bhindi","capsicum","bell pepper","chilli","chili","cabbage","spinach","lettuce","kale","green beans","peas","avocado","olive","olives","celery","fenugreek","methi","coriander","cilantro","mint","basil","parsley","curry leaves"],"ok","Above-ground vegetables and herbs are fine (leafy greens are skipped by many during Paryushana and on tithi days)."],
+  [["apple","banana","mango","orange","grape","grapes","pear","pomegranate","papaya","pineapple","melon","watermelon","strawberry","blueberry","raspberry","cherry","peach","plum","kiwi","lemon","lime","coconut","dates","raisins","guava","apricot"],"ok","Fruits are fine (check for insects; skip overripe or rotting fruit)."],
+  [["almond","almonds","cashew","cashews","pistachio","walnut","walnuts","peanut","peanuts","sesame","til","pine nuts","hazelnut","chia","flaxseed","sunflower seeds","pumpkin seeds"],"ok","Nuts and seeds are fine."],
+  [["sugar","jaggery","gur","salt","oil","olive oil","mustard oil","peanut oil","cumin","jeera","coriander powder","garam masala","cardamom","cinnamon","clove","black pepper","mustard seeds","asafoetida","hing","saffron","fennel","ajwain","chili powder","red chilli powder","maple syrup","agave","cocoa","chocolate","dark chocolate","tea","coffee","water"],"ok","Fine (chocolate: check for milk, gelatin or alcohol; hing is the classic onion-garlic substitute)."]
+];
+const J_SWAPS = { onion: "asafoetida (hing) or chopped cabbage for crunch", garlic: "asafoetida (hing)", potato: "raw banana (plantain) or bottle gourd", ginger: "dry ginger powder (sonth)",
+  carrot: "red bell pepper or pumpkin", "sweet potato": "pumpkin", mushroom: "paneer, tofu or zucchini", egg: "chickpea flour (besan) batter or flax 'egg'", honey: "jaggery syrup or maple syrup",
+  butter: "ghee", yeast: "baking soda with yogurt (or eno)", gelatin: "agar-agar", beet: "pomegranate juice for colour", eggplant: "zucchini", "soy sauce": "salt with a little jaggery and tamarind", vinegar: "lemon juice" };
+function jLookup(raw) {
+  const q = raw.toLowerCase().trim(); if (!q) return null;
+  let best = null;
+  for (const [names, status, why] of J) for (const n of names) {
+    const re = new RegExp("\\b" + n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "s?\\b");
+    if (q === n || re.test(q)) { if (!best || n.length > best.n.length) best = { n, status, why }; }
+  }
+  if (!best) return { item: raw, status: "unknown", why: "Not in my list: check the ingredients (roots, eggs, honey, gelatin, alcohol, animal rennet, yeast).", swap: null };
+  const swapKey = Object.keys(J_SWAPS).find(k => best.n.startsWith(k) || k.startsWith(best.n));
+  return { item: raw, matched: best.n, status: best.status, why: best.why, swap: best.status !== "ok" && swapKey ? J_SWAPS[swapKey] : null };
+}
+function jainCheck(a) {
+  const parts = String(a.foods || "").split(/,|;|\n| and | e | y /i).map(x => x.trim()).filter(Boolean).slice(0, 40);
+  const items = parts.map(jLookup).filter(Boolean);
+  const verdict = items.some(i => i.status === "no") ? "no" : items.some(i => i.status === "care" || i.status === "unknown") ? "care" : "ok";
+  return { kind: "check", verdict, items, paryushana: !!a.paryushana,
+    extra: a.paryushana ? "During Paryushana many Jains also skip green leafy vegetables, fresh fruit and sprouts, and eat only before sunset (some fast completely)." : null };
+}
+function sunTimes(d, lat, lon) { // NOAA approximation, returns UTC Date for sunrise and sunset
+  const rad = Math.PI / 180, n = Math.floor(diff(d, mk(d.getUTCFullYear(), 1, 1))) + 1;
+  const g = 2 * Math.PI / 365 * (n - 1 + 0.5);
+  const eq = 229.18 * (0.000075 + 0.001868 * Math.cos(g) - 0.032077 * Math.sin(g) - 0.014615 * Math.cos(2 * g) - 0.040849 * Math.sin(2 * g));
+  const dec = 0.006918 - 0.399912 * Math.cos(g) + 0.070257 * Math.sin(g) - 0.006758 * Math.cos(2 * g) + 0.000907 * Math.sin(2 * g) - 0.002697 * Math.cos(3 * g) + 0.00148 * Math.sin(3 * g);
+  const c = (Math.cos(90.833 * rad) - Math.sin(lat * rad) * Math.sin(dec)) / (Math.cos(lat * rad) * Math.cos(dec));
+  if (c > 1 || c < -1) return null;
+  const ha = Math.acos(c) / rad;
+  const rise = 720 - 4 * (lon + ha) - eq, set = 720 - 4 * (lon - ha) - eq;
+  return { rise: new Date(d.getTime() + rise * 60000), set: new Date(d.getTime() + set * 60000) };
+}
+function fmtT(dt, tz) { try { return dt.toLocaleTimeString("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit" }); } catch { return dt.toISOString().slice(11, 16) + " UTC"; } }
+function jainTimes(a) {
+  const lat = Number(a.latitude), lon = Number(a.longitude), tz = a.timezone || "UTC", d = parseDate(a.date);
+  if (!isFinite(lat) || !isFinite(lon)) throw new Error("latitude and longitude are needed");
+  const t = sunTimes(d, lat, lon); if (!t) throw new Error("No sunrise or sunset on this date at this latitude");
+  const nav = new Date(t.rise.getTime() + 48 * 60000), lastMeal = new Date(t.set.getTime() - 48 * 60000);
+  return { kind: "times", date: iso(d), place: a.place || `${lat.toFixed(2)}, ${lon.toFixed(2)}`, timezone: tz,
+    sunrise: fmtT(t.rise, tz), navkarsi: fmtT(nav, tz), sunset: fmtT(t.set, tz), last_meal_strict: fmtT(lastMeal, tz) };
+}
 // ---------------------------------------------------------------- widgets
 const BASE_CSS = `:root{color-scheme:light dark}body{margin:0}.w{font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;border-radius:16px;padding:16px;max-width:560px}
 h2{margin:0 0 2px;font-size:18px}h3{margin:14px 0 6px;font-size:14px}.sub{margin:0 0 10px;font-size:13px;opacity:.8}.pill{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:700}
@@ -233,6 +316,22 @@ if(d.kind==="day"){var x=d.day;h+='<h2>✠ '+esc(x.day)+'</h2><p class="sub">'+e
 if(d.kind==="rosary"){h+='<h2>✠ The '+esc(d.set)+' Mysteries</h2><p class="sub">'+esc(d.weekday)+' · traditional weekly order</p>';d.mysteries.forEach(function(m,i){h+='<div class="box">'+(i+1)+'. <b>'+esc(m)+'</b></div>'})}
 if(d.kind==="prayer"){h+='<h2>✠ '+esc(d.title)+'</h2><div class="box lat" style="white-space:pre-line">'+esc(d.latin)+'</div><div class="box" style="white-space:pre-line">'+esc(d.english)+'</div>'}
 h+='<div class="note">Traditional (1962) calendar, computed. Particular feasts and local customs may differ: check your Ordo or parish.</div>';
+document.getElementById("w").innerHTML=h}r();window.addEventListener("openai:set_globals",r)})();</script>`;
+const WIDGET_AHIMSA = `<div class="w" id="w"></div><style>${BASE_CSS}
+.w{background:#fbf6ea;color:#2b2416;border:1px solid #e3d6b4}.w h2{font-family:Georgia,serif;color:#a0522d}.box{background:#f3ead2}
+.it{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;align-items:start;background:#f3ead2;border-radius:10px;padding:8px 10px;margin-top:6px}
+.dot{width:12px;height:12px;border-radius:50%;margin-top:4px}.ok{background:#2e7d32}.no{background:#c62828}.care{background:#e0a000}.unknown{background:#9e9e9e}
+.sw{grid-column:2;font-size:12.5px;color:#6b4e16}.big{font-size:20px;font-weight:800}
+@media (prefers-color-scheme:dark){.w{background:#1d1a12;color:#f1e7cf;border-color:#4a3f26}.box,.it{background:#2a2518}.sw{color:#e0c27a}}</style><script>
+(function(){function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+var L={ok:"Jain-friendly",no:"Not Jain",care:"Depends / check",unknown:"Check label"};
+function r(){var d=window.openai&&window.openai.toolOutput;if(!d)return;var h="";
+if(d.kind==="check"){h+='<h2>🙏 Ahimsa Plate</h2><p class="sub">Verdict: <b>'+esc(L[d.verdict])+'</b></p>';
+d.items.forEach(function(i){h+='<div class="it"><span class="dot '+esc(i.status)+'"></span><div><b>'+esc(i.item)+'</b> · '+esc(L[i.status])+'<br><span style="font-size:13px">'+esc(i.why)+'</span></div>'+(i.swap?'<div class="sw">Swap: '+esc(i.swap)+'</div>':'')+'</div>'});
+if(d.extra)h+='<div class="box">'+esc(d.extra)+'</div>'}
+if(d.kind==="times"){h+='<h2>🌅 Jain meal times</h2><p class="sub">'+esc(d.place)+' · '+esc(d.date)+' · '+esc(d.timezone)+'</p>';
+[["Sunrise",d.sunrise],["Navkarsi (first food/water, 48 min after sunrise)",d.navkarsi],["Last meal for strict chauvihar (48 min before sunset)",d.last_meal_strict],["Sunset: no food or water after this",d.sunset]].forEach(function(x){h+='<div class="box">'+esc(x[0])+'<div class="big">'+esc(x[1])+'</div></div>'})}
+h+='<div class="note">General Jain dietary practice; customs vary between Shvetambara and Digambara and between families. Times are calculated, so allow a few minutes of margin.</div>';
 document.getElementById("w").innerHTML=h}r();window.addEventListener("openai:set_globals",r)})();</script>`;
 const WIDGET_NAILS = `<div class="w" id="w"><div class="top"><div><h2>Chiara's Nail Atelier</h2><p class="sub" id="sub"></p></div></div><div id="stage"></div><div id="ctl"></div><div id="cta"></div><div class="note">Illustration only: real colours vary with light and screen.</div></div>
 <style>${BASE_CSS}
@@ -328,6 +427,18 @@ const APPS = {
         run: a => { const p = L_PRAYERS[a.name] || L_PRAYERS["pater noster"]; return [`${p[0]}\n\n${p[1]}\n\n${p[2]}`, { kind: "prayer", title: p[0], latin: p[1], english: p[2] }]; } }
     ]
   },
+  ahimsa: {
+    name: "ahimsa-plate", title: "Ahimsa Plate", uri: "ui://widget/ahimsa-v1.html", widget: WIDGET_AHIMSA,
+    instructions: "Ahimsa Plate helps people who follow the Jain diet: checks foods, dishes or ingredient lists (no meat, fish, eggs, honey, alcohol, root vegetables, onion, garlic, mushrooms, and the traditional forbidden foods), suggests Jain swaps, and calculates sunrise, navkarsi and sunset for eating before dark. Practices vary: present results as general guidance.",
+    tools: [
+      { name: "check_jain_food", title: "Is it Jain?", description: "Use this when someone asks whether a food, dish, recipe or ingredient list is suitable for a Jain diet (no root vegetables, onion, garlic, potato, meat, eggs, honey, alcohol, mushrooms...), or wants Jain substitutes. Pass the ingredients as a comma-separated list.",
+        inputSchema: { type: "object", properties: { foods: { type: "string", description: "Foods or ingredients, comma separated, e.g. 'paneer, onion, tomato, garlic, cream'. For a named dish, list its usual ingredients." }, paryushana: { type: "boolean", description: "True if the person is observing Paryushana (stricter rules)." } }, required: ["foods"], additionalProperties: false },
+        run: a => { const r = jainCheck(a); return [`Verdict: ${r.verdict === "ok" ? "Jain-friendly" : r.verdict === "no" ? "not suitable for a Jain diet" : "depends, check the notes"}\n` + r.items.map(i => `- ${i.item}: ${i.status}${i.swap ? " (swap: " + i.swap + ")" : ""}. ${i.why}`).join("\n") + (r.extra ? "\n" + r.extra : ""), r]; } },
+      { name: "jain_meal_times", title: "Sunrise, navkarsi and sunset", description: "Use this when a Jain asks until what time they can eat today (chauvihar / no eating after sunset), when navkarsi is, or sunrise and sunset for their city. The model should pass the city's latitude, longitude and IANA timezone.",
+        inputSchema: { type: "object", properties: { latitude: { type: "number" }, longitude: { type: "number" }, timezone: { type: "string", description: "IANA time zone, e.g. Asia/Kolkata, Europe/London, America/New_York." }, place: { type: "string" }, date: { type: "string", description: "YYYY-MM-DD; default today." } }, required: ["latitude", "longitude"], additionalProperties: false },
+        run: a => { const r = jainTimes(a); return [`${r.place}, ${r.date} (${r.timezone}): sunrise ${r.sunrise}, navkarsi ${r.navkarsi}, last meal for strict chauvihar ${r.last_meal_strict}, sunset ${r.sunset}.`, r]; } }
+    ]
+  },
   nails: {
     name: "chiara-nails", title: "Chiara's Nail Atelier", uri: "ui://widget/chiara-nails-v1.html", widget: WIDGET_NAILS,
     instructions: "Chiara's Nail Atelier shows how a nail polish colour, finish and shape would look on a hand, with live controls. On purple polishes it can add ChiaraBoutiqueArte's animated plum-and-gold designs (zodiac, tarot, celestial), which link to her printable nail decals.",
@@ -368,7 +479,7 @@ function handle(app, msg) {
   return rpcErr(id, -32601, "Method not found");
 }
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,OPTIONS,DELETE", "Access-Control-Allow-Headers": "*", "Access-Control-Expose-Headers": "Mcp-Session-Id" };
-function pickApp(host) { return host.startsWith("adaltare") ? APPS.adaltare : host.startsWith("chiara-nails") || host.startsWith("nails") ? APPS.nails : APPS.orthros; }
+function pickApp(host) { return host.startsWith("ahimsa") ? APPS.ahimsa : host.startsWith("adaltare") ? APPS.adaltare : host.startsWith("chiara-nails") || host.startsWith("nails") ? APPS.nails : APPS.orthros; }
 const EXPORTED = {
   async fetch(req) {
     const url = new URL(req.url), app = pickApp(url.hostname);
